@@ -6,7 +6,6 @@ rust-version = "1.95"
 description = "Repairs the EPUB defects epubveri detects — a pure-Rust, confirm-each-step EPUB fixer."
 license = "AGPL-3.0-only OR LicenseRef-veripublica-Commercial"
 repository = "https://github.com/veripublica/epubsana"
-homepage = "https://github.com/veripublica/epubsana"
 readme = "README.md"
 keywords = ["epub", "epubcheck", "repair", "fix", "ebook"]
 categories = ["command-line-utilities", "parser-implementations"]
@@ -514,9 +513,23 @@ members = ["epubsana-wasm"]
 # severity): census, plan, outcome and repaired-byte hash identical in all
 # 1,253 that load (the same 6 fail to load on both sides).
 #
+# **0.51.1 (2026-11-28), taken with styloria 0.23.2 (metadata only; we gated
+# it byte-identical); zip stays 9.8.1, as in its tag's lock (R19).** 0.51.0
+# stops treating an `@import` after a style rule as a reference (CSS drops
+# it), so its missing target is no longer RSC-007; an `@import` in its place
+# keeps it with the same key and `params`. `fix.css_missing_image` reads the
+# key but repairs only image urls, so it proposed nothing there either way. CSS-030
+# moved to ADV-026 (advisory only in 0.51.1) and RSC-028's `invalid_utf8`
+# keys leave non-XML bytes; we read neither. Measured on 562 books and 716
+# epub-test-books sets (`17ec64d` vs this, census keyed by severity): plan,
+# outcome and repaired-byte hash identical in all 1,272 that load (the same 6
+# fail on both sides); the census moves only in 5 test sets, as the release
+# note says (one RSC-007 after a dropped `@import`, CSS-030, two RSC-028
+# `invalid_utf8`, one new OPF-097 usage).
+#
 # For local co-development of epubveri, add an uncommitted override:
 #   [patch.crates-io] epubveri = { path = "../epubveri" }
-epubveri = "0.50.0"
+epubveri = "0.51.1"
 # CSS, located: the family's own parser, taken directly as a peer (Baris,
 # 2026-10-18; epubveri will not re-export it). Two conditions. **One styloria
 # in the lock**: the requirement is epubveri's own (`0.23`), so the text we

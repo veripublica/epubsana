@@ -8,6 +8,19 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Changed
+
+- **epubveri 0.51.1** (was 0.50.0), with styloria 0.23.2 (was 0.23.1). An
+  `@import` that comes after a style rule is ignored by CSS, so epubveri no
+  longer reports its missing target; no fixer acted on that finding. Nothing
+  else a fixer reads changes: on the books we measure on, every proposal,
+  outcome and repaired file is identical to 0.44.0's.
+- The crate manifest no longer sets `homepage`, which only repeated
+  `repository`; crates.io links the repository as before. The wasm package
+  keeps it, for npm.
+
 ## [0.44.0] - 2026-11-22
 
 ### Added
