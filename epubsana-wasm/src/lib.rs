@@ -191,6 +191,12 @@ pub struct Data {
     pub index: usize,
     pub fix_id: String,
     pub tier: String,
+    /// Why the repair is safe and, for a `confirm_needed` fix, what to check
+    /// before approving it: the CLI envelope's `data.rationale`, the same text
+    /// as [`Fix::rationale`]. Missing here in 0.44.0 and 0.45.0, which is why
+    /// `the_report_is_the_cli_envelopes_input_shape` now compares the two
+    /// serialized documents instead of trusting a comment.
+    pub rationale: String,
     pub changes: Vec<ChangeItem>,
 }
 
@@ -437,6 +443,7 @@ impl Session {
                         _ => "confirm_needed",
                     }
                     .to_string(),
+                    rationale: f.rationale.clone(),
                     changes: f
                         .preview
                         .iter()
@@ -623,6 +630,46 @@ mod tests {
         assert_eq!(outcomes, cli_outcomes);
         assert_eq!(r.summary.errors_after, cli.errors_after);
         assert_eq!(r.summary.fatals_after, cli.fatals_after);
+    }
+
+    /// **The report is the CLI envelope's `inputs[i]`, field for field.** These
+    /// structs are hand-written for Tsify, so "keep them in step" was a comment,
+    /// and it failed twice: `data.index` (until 2026-08-22) and `data.rationale`
+    /// (0.44.0 and 0.45.0). Compare the serialized documents, minus the three
+    /// CLI-only fields a JS caller has no value for, so a field added to
+    /// `epubsana::envelope` and not here fails this test.
+    #[test]
+    fn the_report_is_the_cli_envelopes_input_shape() {
+        let bytes = two_fix_book();
+        for approved in [vec![], vec![0], vec![0, 1]] {
+            let mut ws = Workspace::load(&bytes).unwrap();
+            let mut confirmer = ByIndex {
+                approved: approved.iter().copied().collect(),
+                next: 0,
+            };
+            let run =
+                epubsana::repair(&mut ws, Goal::Valid, Policy::AskEach, &mut confirmer).unwrap();
+            let mut cli = serde_json::to_value(epubsana::envelope::input(
+                "book.epub".to_string(),
+                None,
+                &run,
+            ))
+            .unwrap();
+            let cli = cli.as_object_mut().unwrap();
+            for key in ["path", "error", "output"] {
+                cli.remove(key);
+            }
+
+            let mut s = Session::load(&bytes).unwrap();
+            let wasm =
+                serde_json::to_value(s.repair_value(approved.clone(), None).unwrap()).unwrap();
+
+            assert_eq!(
+                &wasm,
+                &serde_json::Value::Object(cli.clone()),
+                "{approved:?}"
+            );
+        }
     }
 
     /// A fix the page did not approve is `"skipped"`, as under `--apply`, and

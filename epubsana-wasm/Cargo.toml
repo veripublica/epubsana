@@ -44,3 +44,5 @@ tsify = { version = "0.5", features = ["js"] }
 [dev-dependencies]
 # Only to build fixture EPUBs in the tests; the same zip the core uses.
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
+# Only to compare the report with the CLI envelope as JSON documents.
+serde_json = "1"

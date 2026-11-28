@@ -8,6 +8,16 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The wasm bindings' report (`Session.report()` and `Session.repair()`) now
+  carry `data.rationale`, as the CLI's `--format json` has since 0.44.0; it
+  was missing from the browser's copy of the envelope. A test now compares the
+  browser's report with the CLI's JSON, field for field, so the two cannot
+  drift apart again.
+
 ## [0.45.0] - 2026-11-29
 
 ### Changed
