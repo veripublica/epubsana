@@ -49,6 +49,7 @@ grows one carefully-argued entry at a time.
 | `RSC-005` | `opf.content_document.schema_violation` (stray text / inline element / incomplete content, in `<body>` or `<blockquote>`) | ConfirmNeeded | EPUB 2 text or inline elements sit where the grammar requires block content | [Wrap each run in one `<div>`, leaving whitespace alone](#rsc-005--non-block-content-in-body-or-blockquote-epub-2) |
 | `RSC-001` | `opf.manifest_item.missing_resource` | ConfirmNeeded | A manifest `<item>` declares a resource the container doesn't hold | [Drop the item, and every reference that named it](#rsc-001--dangling-manifest-item) |
 | `OPF-049` | `opf.spine.itemref_idref_not_in_manifest` | ConfirmNeeded | A spine `<itemref>` names a manifest id that doesn't exist | [Drop the itemref](#opf-049--dangling-spine-itemref) |
+| `OPF-049` + `OPF-003` | `opf.spine.itemref_idref_not_in_manifest` + `opf.container.resource_not_in_manifest` | ConfirmNeeded | The itemref's idref is the file name of exactly one content document the container holds and the manifest does not list | [Put the manifest item back](#opf-049--opf-003--a-spine-itemref-whose-file-is-in-the-book-but-not-in-the-manifest) |
 | `OPF-034` / `RSC-005` | `opf.spine.duplicate_itemref` | ConfirmNeeded | The spine lists the same manifest item more than once | [Keep the first occurrence, drop the later ones](#opf-034--rsc-005--duplicate-spine-itemref) |
 | `HTM-004` | `htm.doctype.epub3_obsolete_public_id` | AutoSafe | An EPUB 3 document's DOCTYPE carries an obsolete PUBLIC identifier | [Reduce it to `<!DOCTYPE html>`](#htm-004--obsolete-or-unrecognized-doctype) |
 | `HTM-004` | `htm.doctype.epub2_unrecognized_public_id` | ConfirmNeeded | An EPUB 2 document's DOCTYPE isn't a recognized XHTML 1.1 / OEB identifier | [Canonicalize a malformed XHTML 1.1 id; decline a genuinely different DTD](#htm-004--obsolete-or-unrecognized-doctype) |
@@ -1342,9 +1343,11 @@ everything that remains is unchanged.
 
 **Why it's safe.** The entry is inert. There is no manifest item, therefore no
 document, therefore nothing to render at that position — it is a pointer to a
-hole, and as with the dangling manifest item there is no information anywhere in
-the book about what it was supposed to name. Drop it or keep the error; there is
-no better third option.
+hole. Usually nothing in the book says what it was supposed to name. Drop it or
+keep the error; there is no better third option. **The exception** is a book
+whose container still holds the file the idref names: then the book does say,
+and the next entry restores the item instead. This fixer declines exactly those
+idrefs.
 
 `ConfirmNeeded` for the same reason as its sibling: it is a deletion from the
 reading order, and deletions get looked at.
@@ -1364,11 +1367,130 @@ construction, so plan-once is sound here rather than merely lucky.
 - If the OPF won't parse, or no `<itemref>` carries the reported `idref`.
 - **If dropping it would leave `<spine>` with no children** — same invariant as
   the sibling fixer, same reason.
+- **If `fix.manifest_item_restore` proposes for the same idref** (the shared
+  predicate, below). Then the itemref is not a hole, and dropping it would take
+  a chapter out of the reading order.
 
 **Measured.** 0 books in the 171-book corpus, which carries no spine-level finding
 at all; verified by injection only. It lands regardless of its own frequency
 because `fix.manifest_dangling_item` needs the concept to exist and the invariant
 to be shared — the two were specified as one unit.
+
+---
+
+## OPF-049 + OPF-003 — a spine itemref whose file is in the book but not in the manifest
+
+**Finding.** Two findings about one file, both in epubveri's report:
+
+- `OPF-049` / `opf.spine.itemref_idref_not_in_manifest` (error), `params[0]` = the
+  idref, e.g. `Section0003.xhtml`;
+- `OPF-003` / `opf.container.resource_not_in_manifest` (usage), `params[0]` = a
+  container entry no manifest item lists, e.g. `t/Section0003.xhtml`.
+
+The shape comes from an editor that lost one `<item>` while rewriting the OPF and
+kept everything else: the file is in the zip, the spine still lists it in its
+place, and often the navigation document still links to it (a third finding,
+`RSC-008` / `opf.content_document.undeclared_resource`, against the link). The
+spine also draws an `RSC-005` (`opf.package.opf_itemref_resolves`), the schema's
+view of the same idref. Sigil names items by file name by default
+(`id="Section0001.xhtml"`), so in such a book the idref *is* the file name.
+
+**Fix** (`fix.manifest_item_restore`, ConfirmNeeded). Add one `<item>` to the
+manifest:
+
+```xml
+<item id="Section0003.xhtml" href="t/Section0003.xhtml" media-type="application/xhtml+xml"/>
+```
+
+- `id` is the idref, verbatim.
+- `href` is the entry's path relative to the package document's directory.
+- `media-type` is `application/xhtml+xml`: the entry must end in `.xhtml`,
+  `.html` or `.htm` and parse as XML (a spine item that is not a content
+  document would need a fallback, which nothing here tells us).
+- No `properties`. Whether the document needs `scripted`, `svg`, `mathml` or
+  `remote-resources` is checked by the trial below, not derived.
+- Placement: directly after the `<item>` that the spine's previous itemref names,
+  with that item's indentation; at the end of the manifest when there is none.
+  Manifest order means nothing to a reading system; this is only so a person
+  reading the OPF finds it where they would look.
+
+The spine is not touched. The itemref keeps its place, so the chapter comes back
+exactly where the spine says it belongs.
+
+**Why it's the one correct repair.** Three facts in the book name the same file,
+and none is guessed: the spine names it by id at a position, the container holds
+an unlisted document whose name is that id, and (when present) the navigation
+document links to it. The repair writes down what those facts already say. The
+alternative, dropping the itemref, is today's fix and it is worse on the book that
+showed us the case: it clears the two spine errors but leaves `RSC-008`, keeps the
+file in the zip unlisted, and removes a chapter from the reading order.
+
+**Why ConfirmNeeded.** It adds a document to the reading order that no reading
+system shows today, because they cannot find it. That is a visible change, and the
+preview names the file and its spine position so the reader can check it.
+
+**When it declines.** Each clause sends the idref back to
+`fix.spine_dangling_itemref`, which still proposes the drop:
+
+- **The idref is not a valid NCName**, or some element in the package document
+  already carries it as an `id`: restoring would author a duplicate or invalid id.
+- **Not exactly one match.** Exactly one `OPF-003` entry must have a basename
+  equal to the idref, byte for byte (case-sensitive, the entry name as the container spells it).
+  Zero or two or more: decline. Matching the name *without* its extension
+  (`idref="content"`, file `content.xhtml`) is declined in this version: Sigil
+  writes the extension, and a stem match is a weaker claim (see Measured).
+- **The entry is not a content document** by extension, or does not parse as XML.
+- **The href would need percent-encoding** (a space, `%`, `#`, `?`, or a
+  non-ASCII character). Writing it correctly is `fix.manifest_href_spaces`'s
+  problem; this version does not combine the two.
+- **The package has no `<manifest>`, or one with no `<item>`:** that is a
+  different defect (the whole manifest is missing, not one item), and restoring
+  one item would leave the rest undeclared.
+- **The trial raises a finding.** Like `fix.svg_attribute_case`, the fixer
+  applies its edits to a copy of the book and asks epubveri: any `(id, rule)`
+  count that rises (for example `OPF-014`, a scripted document with no
+  `scripted` property) declines that restoration. `repair()` would revert it
+  anyway; declining at plan time keeps a reverted proposal off the user's screen.
+  The restored chapter is validated for the first time, so **a defect of its
+  own also declines it**, even one another fixer could repair. Whether such a
+  finding should count as revealed rather than caused is `repair()`'s question,
+  not this fixer's; this version keeps the stricter reading.
+
+The checks before the trial are `restore_candidates`; several of them the trial
+would also catch (a duplicate id, a file that is not XML). They stay because each
+is a clause of this spec, and each has a test that fails without it.
+
+**Interaction with `fix.spine_dangling_itemref`.** Both read the same `OPF-049`,
+so they must never propose for the same idref, and the plan-once argument in that
+entry has to stay true. Both are proposed by one function from one set
+(`restorable_idrefs`): the restore for an idref in it, the drop for one that is
+not. The two sets are disjoint by construction, and the order in the plan does
+not matter. Declining the restore does not bring the drop back: the next plan of
+the same book proposes the restore again.
+
+**Interaction with the manifest fixers.** No fixer reads `OPF-003` or
+`opf.content_document.undeclared_resource` today. Unlinked CSS and other unlisted resources are left alone (declined in
+`docs/COVERAGE.md`); this fixer only ever adds an item that the spine already
+names.
+
+**Measured (2026-11-29, epubveri 0.51.1, `restore_probe`).**
+
+- **The reported book** (a Sigil user's test file, MobileRead): one `OPF-049`,
+  one `OPF-003`, one basename match (`t/Section0003.xhtml`), every manifest id
+  equal to its file name (6 of 6). epubsana 0.45.1 proposes the drop, which
+  leaves `RSC-008` (1 error). The restore takes the book from 3 errors and 1
+  usage to **valid**, by hand and through `repair()`.
+- **Shelf (562 books):** no `OPF-049` at all. A shelf null ranks this work; it
+  does not close the case.
+- **epub-test-books (716 sets, 710 load):** two sets carry `OPF-049`.
+  `itemref-unknown` has no unlisted file, so the drop stays.
+  `manifest-missing` has no `<manifest>` and two stem-only matches
+  (`about` → `OEBPS/about.xhtml`): declined on both counts.
+- **A/B with every fix approved** (`bump_ab`, 0.45.1 against this fixer): on the
+  shelf and the 710 test sets, findings, plans, outcomes and repaired bytes are
+  identical. On the reported book the plan changes from the drop to the restore,
+  and the book ends with no finding left, where the drop left `RSC-008` and
+  `OPF-003`.
 
 ---
 

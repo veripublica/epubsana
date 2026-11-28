@@ -8,6 +8,20 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Added
+
+- `fix.manifest_item_restore` puts a lost manifest item back. When a spine
+  `<itemref>` names an id no manifest item has (`Section0003.xhtml`), and the
+  book still holds exactly one unlisted content document with that file name
+  (`t/Section0003.xhtml`), it adds the item instead of dropping the itemref,
+  so the chapter returns where the spine places it. An editor that lost one
+  `<item>` while rewriting the OPF leaves books like this; the case came from
+  a Sigil user on MobileRead. It asks first, and declines whenever the file
+  name matches more than one file, or the restored book, tried on a copy,
+  draws a finding it did not have before.
+
 ## [0.45.1] - 2026-11-29
 
 ### Fixed

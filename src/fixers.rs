@@ -5676,6 +5676,11 @@ fn compute_dangling_item_edits(opf: &str, id: &str) -> Option<(Vec<MetaEdit>, us
 /// merely lucky. Anyone adding re-planning should re-check that argument.
 ///
 /// `ConfirmNeeded`: a deletion from the reading order, and deletions get looked at.
+///
+/// **Except where the book does say what the itemref named:** an idref that
+/// [`restorable_idrefs`] accepts gets `fix.manifest_item_restore` instead, and
+/// never the drop. Both come out of this one function, from one set, so the
+/// two can never be proposed for the same idref.
 fn spine_dangling_itemrefs(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     let idrefs: BTreeSet<String> = report
         .messages
@@ -5692,12 +5697,17 @@ fn spine_dangling_itemrefs(report: &Report, ws: &Workspace) -> Vec<ProposedFix> 
     let Some(opf) = ws.get_text(&opf_path) else {
         return Vec::new();
     };
-    if !spine_survives_dangling_drops(&opf, &dangling_item_ids(report, &opf, &opf_path, ws)) {
-        return Vec::new();
-    }
 
-    let mut fixes = Vec::new();
-    for idref in idrefs {
+    let restorable = restorable_idrefs(report, ws, &opf_path, &opf, &idrefs);
+    let mut fixes: Vec<ProposedFix> = restorable
+        .iter()
+        .map(|(idref, r)| manifest_item_restore_fix(report, &opf_path, idref, r))
+        .collect();
+
+    if !spine_survives_dangling_drops(&opf, &dangling_item_ids(report, &opf, &opf_path, ws)) {
+        return fixes;
+    }
+    for idref in idrefs.into_iter().filter(|i| !restorable.contains_key(i)) {
         let Some(edits) = compute_dangling_itemref_edits(&opf, &idref) else {
             continue;
         };
@@ -5737,6 +5747,281 @@ fn spine_dangling_itemrefs(report: &Report, ws: &Workspace) -> Vec<ProposedFix> 
         });
     }
     fixes
+}
+
+/// A manifest item `fix.manifest_item_restore` would put back: the container
+/// entry the idref names, and the `href` that reaches it from the package.
+#[derive(Clone)]
+struct Restore {
+    entry: String,
+    href: String,
+}
+
+/// The dangling idrefs whose file is still in the book (`docs/FIXERS.md`,
+/// "OPF-049 + OPF-003"), each with the item that would restore it: the
+/// [`restore_candidates`] that a trial on a copy of the book finds raising no
+/// `(id, rule)` count. Everything else is left to the drop.
+fn restorable_idrefs(
+    report: &Report,
+    ws: &Workspace,
+    opf_path: &str,
+    opf: &str,
+    idrefs: &BTreeSet<String>,
+) -> BTreeMap<String, Restore> {
+    restore_candidates(report, ws, opf_path, opf, idrefs)
+        .into_iter()
+        .filter(|(idref, r)| restore_trial_is_clean(report, ws, opf_path, idref, r))
+        .collect()
+}
+
+/// The idrefs the book itself says how to restore, before any trial: a valid
+/// NCName no element of the package already carries as an `id`; exactly one
+/// `OPF-003` entry has it as its basename, byte for byte; that entry is an
+/// `.xhtml`/`.html`/`.htm` file that parses as XML; its href needs no
+/// percent-encoding; and the package has a `<manifest>` with an `<item>`.
+///
+/// Several of these the trial would also catch (a duplicate id, a file that is
+/// not XML). They are checked here first because each is a claim of the spec,
+/// and because a trial validates the whole book.
+fn restore_candidates(
+    report: &Report,
+    ws: &Workspace,
+    opf_path: &str,
+    opf: &str,
+    idrefs: &BTreeSet<String>,
+) -> BTreeMap<String, Restore> {
+    let mut out = BTreeMap::new();
+    let Some(doc) = parse_xml(opf) else {
+        return out;
+    };
+    let has_items = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "manifest")
+        .is_some_and(|m| {
+            m.children()
+                .any(|n| n.is_element() && n.tag_name().name() == "item")
+        });
+    if !has_items {
+        return out;
+    }
+    let ids: HashSet<&str> = doc
+        .descendants()
+        .filter(|n| n.is_element())
+        .filter_map(|n| n.attr_no_ns("id"))
+        .collect();
+    let unlisted: Vec<&str> = report
+        .messages
+        .iter()
+        .filter(|m| m.rule == Some("opf.container.resource_not_in_manifest"))
+        .filter_map(|m| m.params.first().map(String::as_str))
+        .collect();
+    for idref in idrefs {
+        if !is_ncname(idref) || ids.contains(idref.as_str()) {
+            continue;
+        }
+        let matches: Vec<&str> = unlisted
+            .iter()
+            .copied()
+            .filter(|u| u.rsplit('/').next() == Some(idref.as_str()))
+            .collect();
+        let [entry] = matches[..] else {
+            continue;
+        };
+        let lower = entry.to_ascii_lowercase();
+        if ![".xhtml", ".html", ".htm"]
+            .iter()
+            .any(|e| lower.ends_with(e))
+        {
+            continue;
+        }
+        if ws.get_text(entry).as_deref().and_then(parse_xml).is_none() {
+            continue;
+        }
+        let href = href_from_package(opf_path, entry);
+        if !href.bytes().all(href_byte_needs_no_encoding) {
+            continue;
+        }
+        out.insert(
+            idref.clone(),
+            Restore {
+                entry: entry.to_string(),
+                href,
+            },
+        );
+    }
+    out
+}
+
+/// The path from the package document's directory to `entry`, both
+/// container-absolute, with `../` where `entry` sits outside it.
+fn href_from_package(opf_path: &str, entry: &str) -> String {
+    let dir: Vec<&str> = opf_path.split('/').collect();
+    let dir = &dir[..dir.len() - 1];
+    let target: Vec<&str> = entry.split('/').collect();
+    let (target_dir, file) = target.split_at(target.len() - 1);
+    let common = dir
+        .iter()
+        .zip(target_dir)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut parts: Vec<&str> = vec![".."; dir.len() - common];
+    parts.extend(&target_dir[common..]);
+    parts.extend(file);
+    parts.join("/")
+}
+
+/// A byte an `href` can carry as itself: ASCII letters and digits and
+/// `-._~/!$()*+,;=:@`. Everything else (a space, `%`, `#`, `?`, `&`, a quote,
+/// any non-ASCII byte) would need encoding or escaping, and this version
+/// declines rather than write it.
+fn href_byte_needs_no_encoding(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"-._~/!$()*+,;=:@".contains(&b)
+}
+
+/// Restore the item in a copy of the book and ask epubveri: `true` when no
+/// `(id, rule)` count rose anywhere. A restored chapter is validated for the
+/// first time, so a defect of its own counts as a rise and declines it, as
+/// `repair()` would revert it.
+fn restore_trial_is_clean(
+    report: &Report,
+    ws: &Workspace,
+    opf_path: &str,
+    idref: &str,
+    r: &Restore,
+) -> bool {
+    let trial = || -> Option<bool> {
+        let mut trial = Workspace::load(&ws.serialize().ok()?).ok()?;
+        let text = trial.get_text(opf_path)?;
+        trial.set_text(
+            opf_path,
+            apply_edits(&text, restore_edits(&text, idref, r)?),
+        );
+        let after = trial.detect().ok()?;
+        let counts = |r: &Report| {
+            let mut c: BTreeMap<(&str, Option<&str>), usize> = BTreeMap::new();
+            for m in &r.messages {
+                *c.entry((m.id, m.rule)).or_default() += 1;
+            }
+            c
+        };
+        let before = counts(report);
+        Some(
+            counts(&after)
+                .iter()
+                .all(|(k, n)| *n <= before.get(k).copied().unwrap_or(0)),
+        )
+    };
+    trial().unwrap_or(false)
+}
+
+/// The one edit that inserts the restored `<item>`: after the item the spine's
+/// nearest earlier itemref names, else before the one its nearest later itemref
+/// names, else after the manifest's last item. The new element takes that
+/// item's tag spelling (its prefix, if any) and indentation. `None` (decline)
+/// when the OPF won't parse, an item with that id already exists, or the spine
+/// no longer carries the idref.
+fn restore_edits(opf: &str, idref: &str, r: &Restore) -> Option<Vec<MetaEdit>> {
+    let doc = parse_xml(opf)?;
+    let items: Vec<roxmltree::Node> = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "manifest")?
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "item")
+        .collect();
+    if items.iter().any(|i| i.attr_no_ns("id") == Some(idref)) {
+        return None;
+    }
+    let by_id = |id: &str| items.iter().find(|i| i.attr_no_ns("id") == Some(id));
+    let spine: Vec<&str> = spine_itemrefs(&doc)
+        .iter()
+        .map(|ir| ir.attr_no_ns("idref").unwrap_or(""))
+        .collect();
+    let pos = spine.iter().position(|i| *i == idref)?;
+    let (anchor, after) = if let Some(a) = spine[..pos].iter().rev().find_map(|i| by_id(i)) {
+        (a, true)
+    } else if let Some(a) = spine[pos + 1..].iter().find_map(|i| by_id(i)) {
+        (a, false)
+    } else {
+        (items.last()?, true)
+    };
+    let start = anchor.range().start;
+    let qname: String = opf[start + 1..]
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
+        .collect();
+    let line_start = opf[..start].rfind('\n').map_or(0, |i| i + 1);
+    let lead = &opf[line_start..start];
+    let sep = if lead.chars().all(|c| c == ' ' || c == '\t') {
+        format!("\n{lead}")
+    } else {
+        String::new()
+    };
+    let element = format!(
+        "<{qname} id=\"{idref}\" href=\"{}\" media-type=\"application/xhtml+xml\"/>",
+        r.href
+    );
+    let (at, replacement) = if after {
+        (anchor.range().end, format!("{sep}{element}"))
+    } else if sep.is_empty() {
+        (start, element)
+    } else {
+        (start, format!("{element}{sep}"))
+    };
+    Some(vec![MetaEdit {
+        range: at..at,
+        replacement,
+    }])
+}
+
+/// `fix.manifest_item_restore`: put back the manifest item a dangling itemref
+/// names, when [`restorable_idrefs`] found its file in the book.
+fn manifest_item_restore_fix(
+    report: &Report,
+    opf_path: &str,
+    idref: &str,
+    r: &Restore,
+) -> ProposedFix {
+    let opf_for_apply = opf_path.to_string();
+    let idref_for_apply = idref.to_string();
+    let r_for_apply = r.clone();
+    ProposedFix {
+        fix_id: "fix.manifest_item_restore",
+        addresses_id: "OPF-049".to_string(),
+        addresses_rule: Some("opf.spine.itemref_idref_not_in_manifest"),
+        addresses_severity: addressed_severity(
+            report,
+            "OPF-049",
+            Some("opf.spine.itemref_idref_not_in_manifest"),
+        ),
+        tier: Tier::ConfirmNeeded,
+        title: format!(
+            "Put \"{}\" back in the manifest — the spine lists it as \"{idref}\" and the file is in the book",
+            r.entry
+        ),
+        rationale: format!(
+            "The spine lists \"{idref}\" in its reading order, no manifest item has that id, and \
+             the book holds exactly one unlisted document named \"{idref}\" ({}). The manifest \
+             entry was lost, not the chapter: restoring it puts the chapter back where the spine \
+             already places it, so reading systems can find it again. It adds a chapter that no \
+             reader shows today, so check that it belongs there. Declining leaves the book as it \
+             is.",
+            r.entry
+        ),
+        preview: vec![Change {
+            path: opf_path.to_string(),
+            note: format!(
+                "manifest: add <item id=\"{idref}\" href=\"{}\" media-type=\"application/xhtml+xml\"/>; the spine keeps it in place",
+                r.href
+            ),
+        }],
+        apply_fn: Box::new(move |ws: &mut Workspace| {
+            if let Some(text) = ws.get_text(&opf_for_apply)
+                && let Some(edits) = restore_edits(&text, &idref_for_apply, &r_for_apply)
+            {
+                ws.set_text(&opf_for_apply, apply_edits(&text, edits));
+            }
+        }),
+    }
 }
 
 /// The edits that drop every spine `<itemref>` carrying `idref`. `None`
@@ -21362,6 +21647,331 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ── fix.manifest_item_restore ───────────────────────────────────────────
+
+    const RESTORE_NAV: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head>
+<body><nav epub:type="toc"><ol><li><a href="t/c1.xhtml">One</a></li></ol></nav></body></html>"#;
+
+    fn restore_chapter(body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter</title></head><body>{body}</body></html>"#
+        )
+    }
+
+    /// An EPUB 3 book shaped like the one reported on MobileRead: the spine
+    /// lists `c1` then `idref`, the manifest lists only `c1` and the nav, and
+    /// `extra` entries sit in the container unlisted. `metadata_extra` goes
+    /// into `<metadata>`.
+    fn restore_book(idref: &str, metadata_extra: &str, extra: &[(&str, &str)]) -> Workspace {
+        let opf = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<package version="3.0" unique-identifier="BookId" xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="BookId">urn:uuid:11111111-2222-3333-4444-555555555555</dc:identifier>
+    <dc:title>t</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-11-29T00:00:00Z</meta>{metadata_extra}
+  </metadata>
+  <manifest>
+    <item id="c1" href="t/c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+  </manifest>
+  <spine>
+    <itemref idref="c1"/>
+    <itemref idref="{idref}"/>
+  </spine>
+</package>"#
+        );
+        let chapter = restore_chapter("<p>one</p>");
+        let mut files: Vec<(&str, &str)> = vec![
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("content.opf", &opf),
+            ("nav.xhtml", RESTORE_NAV),
+            ("t/c1.xhtml", &chapter),
+        ];
+        files.extend_from_slice(extra);
+        container(&files)
+    }
+
+    const CONTAINER_XML: &str = r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+
+    /// The idrefs this book offers for a restore before any trial.
+    fn candidate_idrefs(ws: &Workspace) -> Vec<String> {
+        let report = ws.detect().unwrap();
+        let opf = ws.get_text("content.opf").unwrap();
+        let idrefs: BTreeSet<String> = report
+            .messages
+            .iter()
+            .filter(|m| m.rule == Some("opf.spine.itemref_idref_not_in_manifest"))
+            .filter_map(|m| m.params.first().cloned())
+            .collect();
+        restore_candidates(&report, ws, "content.opf", &opf, &idrefs)
+            .into_keys()
+            .collect()
+    }
+
+    /// The fix ids `spine_dangling_itemrefs` proposes for this book.
+    fn spine_fix_ids(ws: &Workspace) -> Vec<&'static str> {
+        let report = ws.detect().unwrap();
+        spine_dangling_itemrefs(&report, ws)
+            .iter()
+            .map(|f| f.fix_id)
+            .collect()
+    }
+
+    /// The reported shape: the restore is proposed, the drop is not, and
+    /// applying it leaves the book valid.
+    #[test]
+    fn a_dangling_itemref_whose_file_is_in_the_book_is_restored() {
+        let c2 = restore_chapter("<p>two</p>");
+        let mut ws = restore_book("c2.xhtml", "", &[("t/c2.xhtml", &c2)]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.manifest_item_restore"]);
+        assert_eq!(candidate_idrefs(&ws), ["c2.xhtml"]);
+        assert!(ws.detect().unwrap().errors() > 0);
+
+        struct All;
+        impl crate::Confirmer for All {
+            fn decide(&mut self, _: &ProposedFix) -> crate::Decision {
+                crate::Decision::Approve
+            }
+        }
+        let run = crate::repair(
+            &mut ws,
+            crate::Goal::Valid,
+            crate::Policy::AskEach,
+            &mut All,
+        )
+        .unwrap();
+        assert_eq!(run.errors_after, 0);
+        assert_eq!(run.fatals_after, 0);
+        let opf = ws.get_text("content.opf").unwrap();
+        assert!(opf.contains(
+            "    <item id=\"c1\" href=\"t/c1.xhtml\" media-type=\"application/xhtml+xml\"/>\n    \
+             <item id=\"c2.xhtml\" href=\"t/c2.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
+        ));
+        assert!(
+            opf.contains("<itemref idref=\"c2.xhtml\"/>"),
+            "the spine is untouched"
+        );
+    }
+
+    /// Nothing unlisted: today's drop, unchanged.
+    #[test]
+    fn with_no_unlisted_file_the_itemref_is_dropped() {
+        let ws = restore_book("c2.xhtml", "", &[]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+    }
+
+    #[test]
+    fn two_unlisted_files_with_the_name_decline_the_restore() {
+        let c2 = restore_chapter("<p>two</p>");
+        let ws = restore_book("c2.xhtml", "", &[("t/c2.xhtml", &c2), ("u/c2.xhtml", &c2)]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert!(
+            candidate_idrefs(&ws).is_empty(),
+            "declined before the trial"
+        );
+    }
+
+    /// `idref="c2"` and a file `c2.xhtml`: a stem match, declined in this version.
+    #[test]
+    fn a_name_without_its_extension_is_not_a_match() {
+        let c2 = restore_chapter("<p>two</p>");
+        let ws = restore_book("c2", "", &[("t/c2.xhtml", &c2)]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert!(
+            candidate_idrefs(&ws).is_empty(),
+            "declined before the trial"
+        );
+    }
+
+    /// XHTML bytes under a `.txt` name, so only the extension declines it.
+    #[test]
+    fn a_file_that_is_not_a_content_document_is_not_restored() {
+        let c2 = restore_chapter("<p>two</p>");
+        let ws = restore_book("c2.txt", "", &[("t/c2.txt", &c2)]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert!(
+            candidate_idrefs(&ws).is_empty(),
+            "declined before the trial"
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_not_restored() {
+        let ws = restore_book(
+            "c2.xhtml",
+            "",
+            &[("t/c2.xhtml", "<html><body><p>two</body>")],
+        );
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert!(
+            candidate_idrefs(&ws).is_empty(),
+            "declined before the trial"
+        );
+    }
+
+    /// `Bölüm2.xhtml` is a valid NCName, but its href would need encoding.
+    #[test]
+    fn a_non_ascii_name_is_not_restored() {
+        let c2 = restore_chapter("<p>two</p>");
+        let ws = restore_book("Bölüm2.xhtml", "", &[("t/Bölüm2.xhtml", &c2)]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert!(
+            candidate_idrefs(&ws).is_empty(),
+            "declined before the trial"
+        );
+    }
+
+    #[test]
+    fn a_directory_with_a_space_is_not_restored() {
+        let c2 = restore_chapter("<p>two</p>");
+        let ws = restore_book("c2.xhtml", "", &[("my text/c2.xhtml", &c2)]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert!(
+            candidate_idrefs(&ws).is_empty(),
+            "declined before the trial"
+        );
+    }
+
+    /// Another element already carries the idref as an `id`: restoring would
+    /// author a duplicate.
+    #[test]
+    fn an_idref_already_used_as_an_id_is_not_restored() {
+        let c2 = restore_chapter("<p>two</p>");
+        let ws = restore_book(
+            "c2.xhtml",
+            "\n    <dc:creator id=\"c2.xhtml\">A</dc:creator>",
+            &[("t/c2.xhtml", &c2)],
+        );
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert!(
+            candidate_idrefs(&ws).is_empty(),
+            "declined before the trial"
+        );
+    }
+
+    /// `2.xhtml` is the file's name but cannot be an id.
+    #[test]
+    fn an_idref_that_is_not_an_ncname_is_not_restored() {
+        let c2 = restore_chapter("<p>two</p>");
+        let ws = restore_book("2.xhtml", "", &[("t/2.xhtml", &c2)]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert!(
+            candidate_idrefs(&ws).is_empty(),
+            "declined before the trial"
+        );
+    }
+
+    /// A scripted chapter needs `properties="scripted"`, which the restore does
+    /// not write: the trial sees the new finding and declines.
+    #[test]
+    fn a_restore_the_trial_finds_worse_is_declined() {
+        let c2 = restore_chapter("<p>two</p><script>var a = 1;</script>");
+        let ws = restore_book("c2.xhtml", "", &[("t/c2.xhtml", &c2)]);
+        assert_eq!(spine_fix_ids(&ws), ["fix.spine_dangling_itemref"]);
+        assert_eq!(
+            candidate_idrefs(&ws),
+            ["c2.xhtml"],
+            "only the trial declines it"
+        );
+    }
+
+    #[test]
+    fn a_manifest_with_no_item_restores_nothing() {
+        let c2 = restore_chapter("<p>two</p>");
+        let ws = restore_book("c2.xhtml", "", &[("t/c2.xhtml", &c2)]);
+        let report = ws.detect().unwrap();
+        let opf = ws
+            .get_text("content.opf")
+            .unwrap()
+            .replace(
+                "<item id=\"c1\" href=\"t/c1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+                "",
+            )
+            .replace(
+                "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+                "",
+            );
+        let idrefs = BTreeSet::from(["c2.xhtml".to_string()]);
+        assert!(restorable_idrefs(&report, &ws, "content.opf", &opf, &idrefs).is_empty());
+        assert_eq!(
+            restorable_idrefs(
+                &report,
+                &ws,
+                "content.opf",
+                &ws.get_text("content.opf").unwrap(),
+                &idrefs
+            )
+            .len(),
+            1,
+            "the same book with its items restores"
+        );
+    }
+
+    #[test]
+    fn href_from_package_walks_up_and_down() {
+        assert_eq!(href_from_package("content.opf", "t/c.xhtml"), "t/c.xhtml");
+        assert_eq!(
+            href_from_package("OEBPS/content.opf", "OEBPS/Text/c.xhtml"),
+            "Text/c.xhtml"
+        );
+        assert_eq!(
+            href_from_package("OEBPS/content.opf", "Text/c.xhtml"),
+            "../Text/c.xhtml"
+        );
+        assert_eq!(
+            href_from_package("a/b/content.opf", "a/c/x.xhtml"),
+            "../c/x.xhtml"
+        );
+    }
+
+    fn restore_of(href: &str) -> Restore {
+        Restore {
+            entry: href.to_string(),
+            href: href.to_string(),
+        }
+    }
+
+    /// The first itemref has no earlier neighbour: the item goes before the one
+    /// the next itemref names.
+    #[test]
+    fn a_restored_first_chapter_goes_before_the_next_ones_item() {
+        let opf = "<package xmlns=\"http://www.idpf.org/2007/opf\"><manifest>\n  <item id=\"b\" href=\"b.xhtml\" media-type=\"application/xhtml+xml\"/>\n</manifest><spine><itemref idref=\"a.xhtml\"/><itemref idref=\"b\"/></spine></package>";
+        let out = apply_edits(
+            opf,
+            restore_edits(opf, "a.xhtml", &restore_of("a.xhtml")).unwrap(),
+        );
+        assert!(out.contains(
+            "\n  <item id=\"a.xhtml\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/>\n  <item id=\"b\""
+        ));
+    }
+
+    /// A prefixed package gets a prefixed item, and a one-line manifest no
+    /// line break.
+    #[test]
+    fn a_restored_item_takes_its_neighbours_spelling() {
+        let opf = "<opf:package xmlns:opf=\"http://www.idpf.org/2007/opf\"><opf:manifest><opf:item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></opf:manifest><opf:spine><opf:itemref idref=\"a\"/><opf:itemref idref=\"b.xhtml\"/></opf:spine></opf:package>";
+        let out = apply_edits(
+            opf,
+            restore_edits(opf, "b.xhtml", &restore_of("b.xhtml")).unwrap(),
+        );
+        assert!(out.contains(
+            "media-type=\"application/xhtml+xml\"/><opf:item id=\"b.xhtml\" href=\"b.xhtml\" media-type=\"application/xhtml+xml\"/></opf:manifest>"
+        ));
+    }
+
+    /// Applied twice (a replay), the second call adds nothing.
+    #[test]
+    fn a_restore_does_not_add_the_item_twice() {
+        let opf = "<package xmlns=\"http://www.idpf.org/2007/opf\"><manifest><item id=\"a.xhtml\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"a.xhtml\"/></spine></package>";
+        assert!(restore_edits(opf, "a.xhtml", &restore_of("a.xhtml")).is_none());
     }
 
     #[test]
