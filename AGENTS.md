@@ -231,8 +231,9 @@ about books unlike those. A zero means only that this library holds no such case
 | 2026-11-22, 0.43.0 → 0.44.0 | 562 | Every fix approved, with epubveri 0.50.0, styloria 0.23.1 and zip 9.8.1: findings (with their severity), plan, outcomes and repaired bytes unchanged in every book. The same holds for the 690 of 696 epub-test-books sets that load and for Doitsu's sample book. |
 | 2026-11-29, 0.44.0 → 0.45.0 | 562 | Every fix approved, with epubveri 0.51.1 and styloria 0.23.2: findings (with their severity), plan, outcomes and repaired bytes unchanged in every book. In the 710 of 716 epub-test-books sets (at `8fd98909`) that load, plan, outcomes and repaired bytes are unchanged; findings move in 5 sets, as epubveri's release note says, and no fix reads them. |
 | 2026-11-29, 0.45.1 → 0.46.0 | 562 | Every fix approved: findings, plan, outcomes and repaired bytes unchanged in every book, and in the 710 epub-test-books sets that load; no book here has a spine itemref whose file lost its manifest item. On the book reported on MobileRead that has one, the new `fix.manifest_item_restore` replaces the drop and the book ends with no finding. |
+| 2026-11-29, 0.46.0 → 0.46.1 | 562 | The update round's lock (epubveri 0.51.2, zip 9.9.0, zlib-rs 0.6.9, crc32fast 1.5.6, constant_time_eq 0.6.2). Every fix approved: findings, plan, outcomes and repaired bytes unchanged in every book, and in the 710 epub-test-books sets that load. |
 
-Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.46.0,
+Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.46.1,
 `cargo test --workspace` passes 614 tests. `examples/fuzz.rs` corrupts two defective
 seed books and runs each result through `repair()` with every fix approved, looking
 for panics.
