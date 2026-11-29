@@ -8,6 +8,15 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Changed
+
+- Built with epubveri 0.51.2, zip 9.9.0, zlib-rs 0.6.9, crc32fast 1.5.6 and
+  constant_time_eq 0.6.2 (the lock only; the epubveri floor stays 0.51.1).
+  Proposals, outcomes and repaired files are unchanged on the books we
+  measure.
+
 ## [0.46.0] - 2026-11-29
 
 ### Added

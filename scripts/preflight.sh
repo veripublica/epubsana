@@ -122,6 +122,11 @@ fi
 check "one styloria, epubveri and zip in the lock" \
   bash -c "! cargo tree -q -d --workspace --target all | grep -E '^(styloria|epubveri|zip) v'"
 
+# R19 (RELEASING §1, 2026-11-29): while an update round is open, the lock must
+# hold every round target; with no round open this exits 0.
+check "the lock holds the update round's targets" \
+  python3 -I ../veripublica/tools/family-deps.py --targets epubsana --check
+
 MSRV=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)
 if rustup run "$MSRV" rustc -V >/dev/null 2>&1; then
   check "compiles at the MSRV ($MSRV)" rustup run "$MSRV" cargo check --workspace --locked
