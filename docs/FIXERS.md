@@ -89,6 +89,7 @@ grows one carefully-argued entry at a time.
 | `RSC-005` | `opf.content_document.schema_violation` (`params[0] == "dir"`, an uppercase `LTR`/`RTL`) | AutoSafe | A `dir` value written in capitals, which the grammar does not accept | [Lowercase it to `ltr` / `rtl`](#rsc-005--a-dir-value-in-capitals) |
 | `RSC-005` | `ncx.schema_violation` (`missing_attribute`, `params` = `[element, "id"]`) | ConfirmNeeded | An NCX `navPoint` has no `id`, which the NCX grammar requires | [Give it a new id, unique in the NCX](#rsc-005--an-ncx-navpoint-with-no-id) |
 | `RSC-005` | `opf.content_document.schema_violation` (`element_not_allowed`, `params[0]` = `ul`/`ol`, inside a list) | ConfirmNeeded | A nested list sits directly in its parent list, after an `<li>`, instead of inside it | [Move it into the end of the `<li>` before it](#rsc-005--a-nested-list-sitting-directly-in-its-parent-list) |
+| `RSC-005` | `opf.content_document.schema_violation` (`element_not_allowed`, `params[0]` = `wbr`, EPUB 2) | ConfirmNeeded | A `<wbr>` line break opportunity, which EPUB 2's XHTML 1.1 does not have | [Delete it; never write a character in its place](#rsc-005--wbr-in-an-epub-2-document) |
 
 **A note on structural fixers.** Fixers that must locate an element (rather than
 match a token) parse the document with `roxmltree` using `allow_dtd: true`, the
@@ -4427,9 +4428,13 @@ that can only decline more.
   is not in the XHTML namespace. A list in a `<p>` (one case on the shelf) is
   a different defect.
 - **A selector tells the positions apart, or answers `Unknown`** (above).
-- **A stylesheet that does not decode losslessly**, one with `@namespace` (the
-  prefixes would have to be resolved per sheet), or a style rule nested in
-  another style rule: the whole document declines.
+- **A stylesheet that does not decode losslessly**, or a style rule nested in
+  another style rule: the whole document declines. Since 2026-11-29 (with
+  `fix.wbr_epub2`) a sheet's `@namespace` rules are read, each sheet's own,
+  the way a browser reads them (styloria's `Namespaces::from_stylesheet`). A
+  selector list using a prefix its sheet does not declare is dropped, as a
+  browser drops it. Before, any `@namespace` declined the document, which is
+  every sheet calibre writes.
 - The document does not parse.
 
 **Measured (562 books, epubveri 0.31.0, 2026-10-22, before building).** 19
@@ -4448,6 +4453,170 @@ every reported list cleared: `schema_violation` falls by exactly 19 there.
 The one left, in *Kadınlar*, is an `<img>` with no `alt`. No other book changes. After
 `repair -y`, 4 of the 8 are valid; 3 more hold only `clear` attributes
 (`htm.obsolete_attribute`), which epublift's EPUB 3 upgrade converts.
+
+## RSC-005 — `<wbr>` in an EPUB 2 document
+
+> **Written spec-first on 2026-11-29**, before the code. The case came from
+> JSWolf on MobileRead (374799 #69, 2026-11-22: two `element "wbr" is not
+> allowed here` in a `copyright.xhtml`), who answered it himself in #74
+> (2026-11-29): "can be removed for ePub2 and left in for ePub3".
+
+**Finding.** `opf.content_document.schema_violation`, kind
+`element_not_allowed`, `params[0]` = `wbr`, with an `element_path` naming the
+element. In a `<p>` or any other inline context `params` is `["wbr"]`; directly
+in `<body>` the elements allowed there follow it. EPUB 2's grammar is XHTML 1.1,
+which has no `wbr` element anywhere. EPUB 3 allows it as phrasing content: the
+same paragraph in an EPUB 3 book is valid (epubveri 0.51.1, built books), so
+there is nothing to do there. An EPUB 3 `<wbr>` that is reported (directly in
+a `<ul>`, `params` `["wbr", "li", "script", "template"]`) is misplaced, which is
+another defect, and this fixer does not take it.
+
+```html
+<p>www.example.<wbr/>com/very<wbr/>long</p>
+→
+<p>www.example.com/verylong</p>
+```
+
+**Fix** (`fix.wbr_epub2`, ConfirmNeeded). In an EPUB 2 package, delete each
+reported `<wbr>`: its own bytes (`<wbr/>`, `<wbr />` or `<wbr></wbr>`) and
+nothing around them. One proposal per document.
+
+The plan picks the elements by `element_path`; the apply picks them by their
+ordinal among the document's XHTML `<wbr>` elements, because a fix applied
+first can move them (`fix.bare_text_in_body` wraps a bare `<i>` holding the
+`<p>`s in a `<div>`, on a shelf book) and the path then matches nothing. No
+other fixer adds or removes a `<wbr>`. If the document has a different number
+of them at apply time, it is left alone. `params[0]` is not read: a path names
+its element, and only `<wbr>` elements are picked from it.
+
+**Why it is the one repair.** The HTML standard says a `wbr` element
+"represents a line break opportunity", that "any content inside `wbr` elements
+must not be considered part of the surrounding text", and renders it as
+`wbr { display-outside: break-opportunity; }` (WHATWG HTML, §4.5.28 and
+§15.3.4, read 2026-11-29). It carries no text. EPUB 2 has no element or
+attribute that expresses a break opportunity, so the only candidates are to
+delete it or to write U+200B ZERO WIDTH SPACE in its place. U+200B is a
+character: it enters the text that search, copy, text-to-speech and dictionary
+lookup read, and the standard does not define `wbr` as one. Writing it would add
+to the text something the author did not write. Deleting leaves the text
+exactly as written, character for character; what is lost is a place where a
+long word or URL may wrap. (Three books in our sets write U+200B themselves for
+that purpose. They are valid and this fixer never touches them.)
+
+**Why it needs a yes.** A reader whose engine knows `wbr` may honour it in an
+EPUB 2 book too, and will then no longer wrap at that point, so a long URL may
+overflow or break elsewhere. No reader was opened to check which ones do. The
+rationale says so.
+
+**The book's own CSS is checked, not assumed (styloria).** Text is not changed,
+but an element goes away, and CSS can see that in two ways:
+
+- **A rule that matches the `<wbr>` itself** (`*`, `p *`, `wbr::before {
+  content: "-" }`): a reader that does not know `wbr` draws it as an empty
+  inline box, and a margin, a border or generated content on it is visible.
+- **A rule that matches another element differently once it is gone:**
+  `span + span` across `<span/><wbr/><span/>`, `p:empty` on `<p><wbr/></p>`,
+  `:first-child`, `:last-child`, `:nth-child()`, `~`.
+
+So the document is parsed before and after the deletion. Every style rule in
+every `.css` entry of the book and in the document's `<style>` elements is
+matched with styloria, under the namespaces its own sheet declares:
+
+- **Against every deleted `<wbr>`:** each selector must answer `No`. `Yes`
+  or `Unknown` declines the document.
+- **Against every other element, before and after,** paired by document order
+  with the deleted `<wbr>` elements left out of the "before" side: each
+  selector must give the same answer, and never `Unknown`. This is skipped for
+  a selector that reads only the element and its ancestors: no `+` or `~`, and
+  no pseudo-class that counts siblings or looks at children (`:first-child`,
+  `:last-child`, `:only-child`, `:*-of-type`, `:nth-*`, `:empty`, `:has()`),
+  at any depth of `:not()`, `:is()` and `:where()`. Deleting an empty element
+  changes no other element's ancestors, names or attributes, so such a selector
+  answers as before everywhere else. Of the remaining pseudo-classes, `:root`,
+  the element's own states (`:link`, `:visited`, `:any-link`, `:hover`,
+  `:active`, `:focus`) and `:lang()` count as reading only the element; any
+  other name, a vendor one included, is compared everywhere. This is what lets
+  `a:link`, which answers `Unknown` on every `<a>`, leave a `<wbr>` alone even
+  inside the link.
+
+Pseudo-elements, `@namespace` and nested style rules are handled as in
+`fix.nested_list_in_list`, with the same helpers: a pseudo-element is cut off,
+so `wbr::before` matches the `<wbr>`.
+
+**When it declines.**
+
+- **The package is not EPUB 2**, or its `version` cannot be read.
+- **The element is not in the XHTML namespace.** An `o:wbr` in another
+  namespace is reported with the same `params`.
+- **The `<wbr>` has an attribute.** An `id` can be a link target, and `class`,
+  `style` or `xml:lang` are styling or meaning that would go with it.
+- **The `<wbr>` has any child:** text (whitespace too), an element, a comment
+  or a processing instruction. An XML parser keeps `<wbr>t</wbr>`, and whether a
+  reader shows the `t` is not ours to decide.
+- **A selector matches the `<wbr>`, tells the two trees apart, or answers
+  `Unknown`** (above).
+- **A stylesheet that does not decode losslessly**, or a style rule nested in
+  another: the whole document declines.
+- **The reported `element_path` does not lead to a `<wbr>`**, or the document
+  does not parse.
+
+**Interactions.** `fix.bare_text_in_body` wraps stray inline content of
+`<body>` in a `<div>`, but its list of inline elements is XHTML 1.1's, which
+has no `wbr`. So a `<wbr>` directly in `<body>` belongs to this fixer only, and
+the two never edit the same element (checked: 0.46.1 proposes nothing for it).
+
+**Measured (2026-11-29, before building).**
+
+- **No book in our sets has one.** 0 of the 1,277 readable books (the 562 on
+  the shelf and epub-test-books' `books/`) contain `<wbr` in a content
+  document. The scan reads every entry separately, and as a check it finds
+  `<br` in 419 of them. 3 books contain U+200B. JSWolf's book is the only real
+  case we know of, and we do not have it.
+- **epubveri 0.51.1 on built books:** each `<wbr>` in an EPUB 2 paragraph is one
+  RSC-005 as above (`<wbr/>`, `<wbr></wbr>`, `<wbr class>`, `<wbr>t</wbr>`, in
+  `<span>`, `<h1>`, `<li>`), also one for a prefixed XHTML `h:wbr` and one for
+  an `o:wbr` in another namespace. The EPUB 3 paragraph is valid. 0.46.1
+  proposes nothing for any of them.
+- **What the CSS check would cost.** Of the 474 EPUB 2 books on the shelf, 6
+  have a universal selector (`#sbo-rt-content *`, `a:link *`, …) that would
+  match a `<wbr>` and decline the document; none has a `wbr` type selector. 15
+  have a sibling combinator and 40 a structural pseudo-class (`h4 + p`,
+  `.copyright > p:last-child`, …). These matter only where a `<wbr>` is an
+  element's sibling among other elements, and the before/after match catches
+  that.
+
+**Measured after building (2026-11-29, epubveri 0.51.2).**
+
+- **The A/B against 0.46.1** (562 shelf books, 710 epub-test-books sets):
+  findings, plans, outcomes and repaired bytes identical, after both CSS
+  changes below. Nothing to take, and reading `@namespace` moves no
+  `fix.nested_list_in_list` decision on the shelf either.
+- **A shelf with `<wbr/>` written in** (`wbr_inject.rs` in dev-examples): every
+  EPUB 2 book of both sets (587), one `<wbr/>` after the first letter of the
+  first `<p>` text in each content document, then the original and the copy
+  repaired with every fix approved. 17,271 documents got one, and 17,252 drew
+  the finding; the other 19 are in test sets whose package the detector never
+  reaches, or are not in the manifest.
+- **The first run** proposed 15,018 of them. It found the path bug above (2
+  documents in a shelf book whose `<p>`s sit in a bare `<i>` came back
+  unchanged though `repair()` said `applied`), and traced each of the 2,234
+  declines to the one rule that alone declined it: 2,067 documents in 60
+  books, calibre's `@namespace h "http://www.w3.org/1999/xhtml";`, which the
+  shared helper did not evaluate; 128 in 12 books, a `:link`, `:visited`,
+  `:hover` or `:active` selector (calibre's `.pcalibre:visited` among them)
+  answering `Unknown` on an `<a>` anywhere in the document. Neither has
+  anything to do with the `<wbr>`, so both were fixed (Baris, 2026-11-29): the
+  namespaces are read, and a selector that reads only the element and its
+  ancestors is checked on the deleted `<wbr>` alone (above).
+- **The final run:** 17,213 of the 17,252 documents proposed, all applied, none
+  reverted. 17,212 come back byte-identical to the original's repair. The other
+  one is the probe writing UTF-8 into a test set that declares ISO-8859-1,
+  which then no longer draws `fix.charset_transcode`. After repair every copy's
+  census equals the original's once the `<wbr>` findings left in declined
+  documents are taken out, except that same set. The 39 declined: 36 in one
+  book whose `<style>` elements hold `#sbo-rt-content *`, which matches the
+  `<wbr>`; 3 in two test sets that do not parse or whose package cannot be
+  read. No reader was opened.
 
 ## CSS-001 — `direction: ltr` where nothing sets another direction
 

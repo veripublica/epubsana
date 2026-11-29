@@ -125,6 +125,7 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(package_version(report, ws));
     fixes.extend(nested_anchors(report, ws));
     fixes.extend(nested_lists_in_lists(report, ws));
+    fixes.extend(wbr_in_epub2(report, ws));
     fixes.extend(epub3_attrs_in_epub2_package(report, ws));
     fixes.extend(empty_dc_date(report, ws));
     fixes.extend(empty_metadata_element(report, ws));
@@ -9507,6 +9508,161 @@ fn nested_lists_in_lists(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     fixes
 }
 
+/// `fix.wbr_epub2`: delete each `<wbr>` that an EPUB 2 document's grammar
+/// (XHTML 1.1) reports. It carries no text (HTML §4.5.28: its content "must
+/// not be considered part of the surrounding text"), so deleting it keeps the
+/// text as written; writing U+200B instead would add a character. Spec:
+/// `docs/FIXERS.md`, "RSC-005 — `<wbr>` in an EPUB 2 document".
+fn wbr_in_epub2(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    // document -> the reported elements' paths. `params[0]` is not read: a
+    // path names its element, and only `<wbr>` elements are ever picked from
+    // it (`plan_wbr_deletions`), so another element's path picks nothing.
+    let mut by_doc: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for m in &report.messages {
+        if !is_schema_violation(
+            m,
+            "opf.content_document.schema_violation",
+            ViolationKind::ElementNotAllowed,
+        ) {
+            continue;
+        }
+        let (Some(doc), Some(path)) = (
+            m.location.as_deref(),
+            m.element_path.as_ref().and_then(svg_reported_path),
+        ) else {
+            continue;
+        };
+        by_doc.entry(doc.to_string()).or_default().insert(path);
+    }
+    if by_doc.is_empty() {
+        return Vec::new();
+    }
+    // In EPUB 3 a reported `<wbr>` is misplaced, not unknown: another defect.
+    if !opf_path(ws)
+        .and_then(|p| ws.get_text(&p))
+        .is_some_and(|t| is_epub2_package(&t))
+    {
+        return Vec::new();
+    }
+    let Some(sheets) = book_stylesheets(ws) else {
+        return Vec::new();
+    };
+
+    let mut fixes = Vec::new();
+    for (doc, reported) in by_doc {
+        let Some(text) = ws.get_text(&doc) else {
+            continue;
+        };
+        let by_path = |_: usize, n: roxmltree::Node| {
+            svg_element_path(n).is_some_and(|p| reported.contains(&p))
+        };
+        let Some(plan) = plan_wbr_deletions(&text, by_path, &sheets) else {
+            continue;
+        };
+        let (n, picked, total) = (plan.picked.len(), plan.picked, plan.total);
+        let doc_for_apply = doc.clone();
+        fixes.push(ProposedFix {
+            fix_id: "fix.wbr_epub2",
+            addresses_id: "RSC-005".to_string(),
+            addresses_rule: Some("opf.content_document.schema_violation"),
+            addresses_severity: addressed_severity(
+                report,
+                "RSC-005",
+                Some("opf.content_document.schema_violation"),
+            ),
+            tier: Tier::ConfirmNeeded,
+            title: format!("Delete {n} <wbr> line break opportunity tag(s) in {doc}"),
+            rationale: "EPUB 2 documents are XHTML 1.1, which has no <wbr> element. A <wbr> \
+                        marks a place where a long word or URL may wrap and holds no text, \
+                        so deleting it leaves the text exactly as written; writing a \
+                        zero-width space instead would add a character to it. What is \
+                        lost: a reader that honours <wbr> will no longer wrap at that \
+                        point. The book's own stylesheets were checked: no selector in \
+                        them matches a deleted <wbr>, and every other element matches \
+                        the same selectors before and after."
+                .to_string(),
+            preview: vec![Change {
+                path: doc.clone(),
+                note: format!("delete {n} empty <wbr/> element(s); no text changes"),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some(text) = ws.get_text(&doc_for_apply)
+                    && let Some(sheets) = book_stylesheets(ws)
+                    && let Some(plan) =
+                        plan_wbr_deletions(&text, |i, _| picked.contains(&i), &sheets)
+                    && plan.total == total
+                {
+                    ws.set_text(&doc_for_apply, apply_edits(&text, plan.edits));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// The deletions [`plan_wbr_deletions`] plans for one document.
+struct WbrPlan {
+    edits: Vec<MetaEdit>,
+    /// The deleted ones, counted among the document's XHTML `<wbr>` elements
+    /// in order.
+    picked: BTreeSet<usize>,
+    /// How many XHTML `<wbr>` elements the document has.
+    total: usize,
+}
+
+/// The edits deleting every empty, attribute-less XHTML `<wbr>` in `text`
+/// that `pick` takes, given its ordinal among the document's XHTML `<wbr>`
+/// elements. `None` (decline) when there is none, the document does not
+/// parse, or the book's CSS could see the deletion.
+///
+/// The plan picks by `element_path` on the original text; the apply picks by
+/// ordinal, because a fix applied before this one can move the elements
+/// (`fix.bare_text_in_body` wraps them in a `<div>`) and the paths no longer
+/// match. No other fixer adds or removes a `<wbr>`, so the k-th is still the
+/// same element; the caller checks that the count is unchanged.
+/// A reported path names its element, so the name needs no second check; the
+/// namespace does, since a path step can be SVG's.
+fn plan_wbr_deletions(
+    text: &str,
+    pick: impl Fn(usize, roxmltree::Node) -> bool,
+    sheets: &[String],
+) -> Option<WbrPlan> {
+    const XHTML: &str = "http://www.w3.org/1999/xhtml";
+    let prepared = prepare_content_doc(text);
+    let doc = prepared.parse()?;
+    let mut gone = Vec::new();
+    let mut picked = BTreeSet::new();
+    let mut edits = Vec::new();
+    let wbrs = doc.descendants().filter(|n| {
+        n.is_element() && n.tag_name().namespace() == Some(XHTML) && n.tag_name().name() == "wbr"
+    });
+    let mut total = 0;
+    for (i, n) in wbrs.enumerate() {
+        total += 1;
+        if n.attributes().len() != 0 || n.has_children() || !pick(i, n) {
+            continue;
+        }
+        gone.push(n.id());
+        picked.insert(i);
+        edits.push(MetaEdit {
+            range: prepared.unshift(n.range()),
+            replacement: String::new(),
+        });
+    }
+    if edits.is_empty()
+        || !styling_unchanged_without(&doc, &apply_edits(text, edits.clone()), sheets, |n| {
+            gone.contains(&n.id())
+        })
+    {
+        return None;
+    }
+    Some(WbrPlan {
+        edits,
+        picked,
+        total,
+    })
+}
+
 /// Every stylesheet of the book, decoded. `None` (decline) when one does not
 /// decode losslessly: its selectors might be misread.
 fn book_stylesheets(ws: &Workspace) -> Option<Vec<String>> {
@@ -9606,19 +9762,45 @@ fn plan_list_moves(
 /// Whether every style rule of `sheets` and of `before`'s own `<style>`
 /// elements matches every element of `after_text` exactly as it matches the
 /// same element (by document order) of `before`. `false` on any `Unknown`
-/// answer, and on what this does not evaluate: `@namespace`, and a style rule
-/// nested in another.
+/// answer, and on a style rule nested in another. Each sheet's selectors are
+/// matched under the namespaces it declares (`@namespace`).
 fn styling_unchanged(before: &roxmltree::Document, after_text: &str, sheets: &[String]) -> bool {
+    styling_unchanged_without(before, after_text, sheets, |_| false)
+}
+
+/// [`styling_unchanged`] for an edit whose only change is to delete the
+/// elements of `before` that `removed` picks, each **empty**: they are left out
+/// of the pairing, and no selector may match one of them (`Yes` or `Unknown`),
+/// since a reader that does not know the element still draws its box.
+///
+/// Deleting empty elements changes no other element's ancestors, their names
+/// or attributes; it changes only who is whose sibling and whether a parent is
+/// empty. So a selector that reads neither ([`selector_is_local`]) can only
+/// answer differently on a deleted element, and it is checked there alone. That
+/// is what keeps `a:link`, which answers `Unknown` on every `<a>`, from
+/// declining a document over a link nowhere near the deletion. Every other
+/// selector is compared on every element, as in [`styling_unchanged`].
+fn styling_unchanged_without(
+    before: &roxmltree::Document,
+    after_text: &str,
+    sheets: &[String],
+    removed: impl Fn(&roxmltree::Node) -> bool,
+) -> bool {
     let prepared = prepare_content_doc(after_text);
     let Some(after) = prepared.parse() else {
         return false;
     };
-    // Paired by document order: moving an end tag moves no start tag, so the
-    // two sequences are the same elements.
-    let b: Vec<_> = before.descendants().filter(|n| n.is_element()).collect();
+    // Paired by document order: moving an end tag moves no start tag, and a
+    // deletion removes exactly the elements left out here, so the two
+    // sequences are the same elements.
+    let (gone, b): (Vec<_>, Vec<_>) = before
+        .descendants()
+        .filter(|n| n.is_element())
+        .partition(|n| removed(n));
     let a: Vec<_> = after.descendants().filter(|n| n.is_element()).collect();
-    let inline: Vec<String> = b
-        .iter()
+    let inline: Vec<String> = before
+        .descendants()
+        .filter(|n| n.is_element())
         .filter(|n| {
             n.tag_name().namespace() == Some("http://www.w3.org/1999/xhtml")
                 && n.tag_name().name() == "style"
@@ -9635,27 +9817,72 @@ fn styling_unchanged(before: &roxmltree::Document, after_text: &str, sheets: &[S
         .chain(&inline)
         .map(|t| styloria::parse_stylesheet(t).0)
         .collect();
+    let namespaces: Vec<_> = parsed
+        .iter()
+        .map(styloria::Namespaces::from_stylesheet)
+        .collect();
     let mut selectors = Vec::new();
-    for sheet in &parsed {
-        if !style_selectors(&sheet.rules.iter().collect::<Vec<_>>(), &mut selectors) {
+    for (sheet, ns) in parsed.iter().zip(&namespaces) {
+        let mut own = Vec::new();
+        if !style_selectors(&sheet.rules.iter().collect::<Vec<_>>(), ns, &mut own) {
             return false;
         }
+        selectors.extend(own.into_iter().map(|s| (s, ns)));
     }
-    let ns = styloria::Namespaces::default();
-    selectors.iter().all(|s| {
-        b.iter().zip(&a).all(|(x, y)| {
-            let before = s.matches(&StyledNode(*x), &ns);
-            before != styloria::Match::Unknown && s.matches(&StyledNode(*y), &ns) == before
-        })
+    selectors.iter().all(|(s, ns)| {
+        gone.iter()
+            .all(|x| s.matches(&StyledNode(*x), ns) == styloria::Match::No)
+            && (!gone.is_empty() && selector_is_local(s)
+                || b.iter().zip(&a).all(|(x, y)| {
+                    let before = s.matches(&StyledNode(*x), ns);
+                    before != styloria::Match::Unknown && s.matches(&StyledNode(*y), ns) == before
+                }))
     })
+}
+
+/// Whether `s` matches an element by that element and its ancestors alone:
+/// no sibling combinator, and no pseudo-class that counts siblings or looks
+/// at children (`:first-child`, `:nth-*`, `:empty`, `:has()`), at any depth of
+/// `:not()`, `:is()` and `:where()`. Of the other pseudo-classes only the
+/// element's own states and `:lang()` count as local; an unknown one does not.
+fn selector_is_local(s: &styloria::ComplexSelector) -> bool {
+    use styloria::{Combinator, PseudoClass, SimpleSelector};
+    let list_is_local =
+        |l: &styloria::SelectorList| l.selectors.iter().all(|x| selector_is_local(&x.node));
+    // `leading` is set only in a relative selector, which is only ever in
+    // `:has()` (not local) or a nested rule (declined before this).
+    s.combinators
+        .iter()
+        .all(|c| matches!(c, Combinator::Descendant | Combinator::Child))
+        && s.compounds
+            .iter()
+            .flat_map(|c| &c.node.simples)
+            .all(|x| match &x.node {
+                SimpleSelector::PseudoClass(p) => match p {
+                    PseudoClass::Root => true,
+                    PseudoClass::Not(l)
+                    | PseudoClass::Is { selectors: l, .. }
+                    | PseudoClass::Where { selectors: l, .. } => list_is_local(l),
+                    PseudoClass::Other { name, .. } => matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "link" | "visited" | "any-link" | "hover" | "active" | "focus" | "lang"
+                    ),
+                    _ => false,
+                },
+                _ => true,
+            })
 }
 
 /// Every selector of the style rules in `rules`, at any depth of at-rules,
 /// with any pseudo-element cut off: the box it styles is generated by the
-/// element the rest matches. A selector list the browser drops is skipped.
-/// `false` for `@namespace` and for a style rule nested in a style rule.
+/// element the rest matches. A selector list the browser drops is skipped,
+/// including one using a prefix `namespaces` does not declare. An
+/// `@namespace` rule is skipped: [`styloria::Namespaces::from_stylesheet`]
+/// reads the ones in their place, and a browser ignores the others. `false`
+/// for a style rule nested in a style rule.
 fn style_selectors<'a>(
     rules: &[&styloria::Spanned<styloria::Rule<'a>>],
+    namespaces: &styloria::Namespaces<'_>,
     out: &mut Vec<styloria::ComplexSelector<'a>>,
 ) -> bool {
     for rule in rules {
@@ -9669,6 +9896,9 @@ fn style_selectors<'a>(
                 let Ok(list) = styloria::parse_selector_list(&q.prelude) else {
                     continue;
                 };
+                if list.undeclared_prefix(namespaces).is_some() {
+                    continue;
+                }
                 for s in list.selectors {
                     let mut s = s.node;
                     for c in &mut s.compounds {
@@ -9682,7 +9912,10 @@ fn style_selectors<'a>(
                 }
             }
             styloria::Rule::At(a) => {
-                if a.name.eq_ignore_ascii_case("namespace") || !style_selectors(&nested, out) {
+                if a.name.eq_ignore_ascii_case("namespace") {
+                    continue;
+                }
+                if !style_selectors(&nested, namespaces, out) {
                     return false;
                 }
             }
@@ -19484,7 +19717,10 @@ mod tests {
             ("@media screen { li > ul { margin: 0 } }", TOC),
             ("a:hover { color: red }", TOC),
             ("a:link { color: red }", TOC),
-            ("@namespace h url(http://www.w3.org/1999/xhtml); p {}", TOC),
+            (
+                "@namespace h url(http://www.w3.org/1999/xhtml); h|li > h|ul {}",
+                TOC,
+            ),
             ("p { a { color: red } }", TOC),
         ] {
             assert!(
@@ -19494,6 +19730,27 @@ mod tests {
             assert_eq!(
                 nested_moved(list_book("3.0", "", body, Some(css))),
                 None,
+                "{css}"
+            );
+        }
+    }
+
+    /// calibre writes `@namespace h "http://www.w3.org/1999/xhtml";` atop its
+    /// sheets. The rule declares a prefix, so it is read, not declined.
+    #[test]
+    fn a_namespace_rule_is_read() {
+        for css in [
+            "@namespace h url(http://www.w3.org/1999/xhtml); .calibre { margin: 0 }",
+            "@namespace h \"http://www.w3.org/1999/xhtml\"; h|p { margin: 0 }",
+            // Unprefixed type selectors then match only SVG elements.
+            "@namespace url(http://www.w3.org/2000/svg); li > ul { margin: 0 }",
+            // A browser drops a list using a prefix the sheet never declares,
+            // and one written after a style rule is out of place.
+            "x|q, li > ul { margin: 0 }",
+            "p {} @namespace x url(http://www.w3.org/1999/xhtml); x|li > x|ul {}",
+        ] {
+            assert!(
+                nested_moved(list_book("3.0", "", TOC, Some(css))).is_some(),
                 "{css}"
             );
         }
@@ -19513,6 +19770,312 @@ mod tests {
             b"@charset \"utf-8\"; p { content: '\xff' }".to_vec(),
         );
         assert_eq!(nested_moved(ws), None);
+    }
+
+    // ---- fix.wbr_epub2 -----------------------------------------------
+
+    /// The body after the one proposal of `report` is applied, or `None` if
+    /// there was none. Every `<wbr>` it deletes is cleared in the detector.
+    fn wbr_deleted_by(mut ws: Workspace, report: &Report) -> Option<String> {
+        let mut fixes = wbr_in_epub2(report, &ws);
+        assert!(fixes.len() <= 1);
+        let fix = fixes.pop()?;
+        assert_eq!(fix.tier, Tier::ConfirmNeeded);
+        let before = ws
+            .detect()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|m| m.params.first().map(String::as_str) == Some("wbr"))
+            .count();
+        let n: usize = fix.title.split(' ').nth(1).unwrap().parse().unwrap();
+        fix.apply(&mut ws);
+        let after = ws
+            .detect()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|m| m.params.first().map(String::as_str) == Some("wbr"))
+            .count();
+        assert_eq!(after, before - n, "each deleted <wbr> clears its finding");
+        let text = ws
+            .get_text("c.html")
+            .or_else(|| ws.get_text("c.xhtml"))
+            .unwrap();
+        let open = text.find("<body").unwrap();
+        let start = open + text[open..].find('>').unwrap() + 1;
+        Some(text[start..text.find("</body>").unwrap()].to_string())
+    }
+
+    fn wbr_deleted(ws: Workspace) -> Option<String> {
+        let report = ws.detect().unwrap();
+        wbr_deleted_by(ws, &report)
+    }
+
+    /// JSWolf's shape (374799 #69) and the other spellings and places of an
+    /// empty `<wbr>`: each goes, and nothing around it moves.
+    #[test]
+    fn a_wbr_in_epub2_is_deleted() {
+        for (body, want) in [
+            (
+                "<p>www.example.<wbr/>com/very<wbr/>long</p>",
+                "<p>www.example.com/verylong</p>",
+            ),
+            ("<p>a<wbr />b</p>", "<p>ab</p>"),
+            ("<p>a<wbr></wbr>b</p>", "<p>ab</p>"),
+            ("<p>a <wbr/> b</p>", "<p>a  b</p>"),
+            ("<p>a<span><wbr/></span>b</p>", "<p>a<span></span>b</p>"),
+            (
+                "<h1>a<wbr/>b</h1><ul><li>c<wbr/>d</li></ul>",
+                "<h1>ab</h1><ul><li>cd</li></ul>",
+            ),
+            ("<p>a</p><wbr/><p>b</p>", "<p>a</p><p>b</p>"),
+            (
+                r#"<p>a<h:wbr xmlns:h="http://www.w3.org/1999/xhtml"/>b</p>"#,
+                "<p>ab</p>",
+            ),
+            ("<p>a&amp;<wbr/>b</p>", "<p>a&amp;b</p>"),
+        ] {
+            assert_eq!(
+                wbr_deleted(list_book("2.0", "", body, None)).as_deref(),
+                Some(want),
+                "{body}"
+            );
+        }
+    }
+
+    /// In EPUB 3 a `<wbr>` is phrasing content; one the grammar reports is
+    /// misplaced (here directly in a `<ul>`), which is another defect.
+    #[test]
+    fn a_reported_wbr_in_epub3_is_left() {
+        let ws = list_book("3.0", "", "<ul><wbr/><li>a</li></ul>", None);
+        assert!(
+            ws.detect()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.params.first().map(String::as_str) == Some("wbr")),
+            "the detector reports it"
+        );
+        assert_eq!(wbr_deleted(ws), None);
+    }
+
+    #[test]
+    fn a_wbr_with_an_attribute_or_a_child_is_left() {
+        for body in [
+            r#"<p>a<wbr class="k"/>b</p>"#,
+            r#"<p>a<wbr id="w"/>b</p>"#,
+            r#"<p>a<wbr xml:lang="en"/>b</p>"#,
+            "<p>a<wbr>t</wbr>b</p>",
+            "<p>a<wbr> </wbr>b</p>",
+            "<p>a<wbr><!-- c --></wbr>b</p>",
+            "<p>a<wbr><?pi x?></wbr>b</p>",
+            "<p>a<wbr><span/></wbr>b</p>",
+            r#"<p>a<o:wbr xmlns:o="urn:x"/>b</p>"#,
+            r#"<p>a<wbr xmlns="http://www.w3.org/2000/svg"/>b</p>"#,
+        ] {
+            assert_eq!(
+                wbr_deleted(list_book("2.0", "", body, None)),
+                None,
+                "{body}"
+            );
+        }
+        // The empty one beside them still goes.
+        assert_eq!(
+            wbr_deleted(list_book(
+                "2.0",
+                "",
+                r#"<p>a<wbr class="k"/>b<wbr/>c</p>"#,
+                None
+            ))
+            .as_deref(),
+            Some(r#"<p>a<wbr class="k"/>bc</p>"#)
+        );
+    }
+
+    /// Under an XHTML 1.1 DOCTYPE, `&nbsp;` is declared only in the external
+    /// DTD: the document is still read, and the edit lands on the original
+    /// bytes, not the working copy's.
+    #[test]
+    fn a_wbr_beside_a_dtd_entity_is_deleted() {
+        assert_eq!(
+            wbr_deleted(dir_book("", "<p>a&nbsp;<wbr/>b</p>")).as_deref(),
+            Some("<p>a&nbsp;b</p>")
+        );
+    }
+
+    /// Another element the grammar does not allow, empty and attribute-less
+    /// like a `<wbr>`, is not this fixer's.
+    #[test]
+    fn another_reported_element_is_left_by_wbr() {
+        let ws = list_book("2.0", "", "<ul><li>a</li><ul/></ul>", None);
+        assert!(
+            ws.detect()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.params.first().map(String::as_str) == Some("ul")),
+            "the detector reports it"
+        );
+        assert_eq!(wbr_deleted(ws), None);
+    }
+
+    /// A fix applied first moves the `<wbr>` (wrapped in a `<div>`, as
+    /// `fix.bare_text_in_body` does on a shelf book whose `<p>`s sit in a
+    /// bare `<i>`), so its path no longer matches; the ordinal still does.
+    /// One more `<wbr>` than planned, and the document is left alone.
+    #[test]
+    fn a_wbr_moved_by_an_earlier_fix_is_still_deleted() {
+        let body = "<p>a</p><p>b<wbr/>c</p><p>d<wbr/>e</p>";
+        let ws = list_book("2.0", "", body, None);
+        // Only the first is reported, so the apply must pick by ordinal.
+        let mut report = ws.detect().unwrap();
+        report.messages.retain(|m| {
+            m.element_path
+                .as_ref()
+                .and_then(svg_reported_path)
+                .is_none_or(|p| !p.contains("h:p[3]"))
+        });
+        let fix = wbr_in_epub2(&report, &ws).pop().unwrap();
+        let mut moved_ws = list_book("2.0", "", body, None);
+        let moved = moved_ws
+            .get_text("c.html")
+            .unwrap()
+            .replace(body, &format!("<div>{body}</div>"));
+        moved_ws.set_text("c.html", moved.clone());
+        fix.apply(&mut moved_ws);
+        assert_eq!(
+            moved_ws.get_text("c.html").unwrap(),
+            moved.replacen("<wbr/>", "", 1)
+        );
+
+        let fix = wbr_in_epub2(&ws.detect().unwrap(), &ws).pop().unwrap();
+        let mut grown_ws = list_book("2.0", "", body, None);
+        let grown = grown_ws
+            .get_text("c.html")
+            .unwrap()
+            .replace("<p>a</p>", "<p>a<wbr/></p>");
+        grown_ws.set_text("c.html", grown.clone());
+        fix.apply(&mut grown_ws);
+        assert_eq!(grown_ws.get_text("c.html").unwrap(), grown);
+    }
+
+    /// Only the elements the detector names are deleted.
+    #[test]
+    fn an_unreported_wbr_is_left() {
+        let ws = list_book("2.0", "", "<p>a<wbr/>b<wbr/>c</p>", None);
+        let mut report = ws.detect().unwrap();
+        report.messages.retain(|m| {
+            m.element_path
+                .as_ref()
+                .and_then(svg_reported_path)
+                .is_none_or(|p| !p.ends_with("wbr[2]"))
+        });
+        assert_eq!(
+            wbr_deleted_by(ws, &report).as_deref(),
+            Some("<p>ab<wbr/>c</p>")
+        );
+    }
+
+    #[test]
+    fn css_that_cannot_see_the_wbr_leaves_the_deletion() {
+        let css = "p { margin: 0 } span span { color: red } .x::before { content: 'x' } \
+                   p:empty { color: red } span + span {} @media print { p { margin: 0 } } \
+                   p:hover { color: red } a:link, .pcalibre:visited { color: red } \
+                   p:lang(en) {} :not(span) > p {} :root a:link {} [";
+        for body in [
+            "<p>a<wbr/>b</p>",
+            "<p>a<span>b</span>c<wbr/>d</p>",
+            r#"<p><a href="x.html">www.<wbr/>example.com</a></p>"#,
+        ] {
+            assert!(
+                wbr_deleted(list_book("2.0", "", body, Some(css))).is_some(),
+                "{body}"
+            );
+        }
+        // calibre's namespace line, read as in `a_namespace_rule_is_read`.
+        let calibre = "@namespace h \"http://www.w3.org/1999/xhtml\"; .calibre { margin: 0 }";
+        assert!(wbr_deleted(list_book("2.0", "", "<p>a<wbr/>b</p>", Some(calibre))).is_some());
+    }
+
+    /// Each of these matches the `<wbr>` itself, or another element
+    /// differently once it is gone (`:hover` answers `Unknown`).
+    #[test]
+    fn css_that_sees_the_wbr_declines() {
+        const P: &str = "<p>a<wbr/>b</p>";
+        for (css, body) in [
+            ("* { margin: 0 }", P),
+            ("p * { margin: 0 }", P),
+            ("wbr::before { content: '-' }", P),
+            ("@media screen { wbr { margin: 0 } }", P),
+            ("p :not(span) { margin: 0 }", P),
+            (
+                "span + span { color: red }",
+                "<p><span>a</span><wbr/><span>b</span></p>",
+            ),
+            (
+                "span + i { color: red }",
+                "<p><span>a</span><wbr/><i>b</i></p>",
+            ),
+            ("p:empty { color: red }", "<p><wbr/></p>"),
+            (
+                "span:first-child { color: red }",
+                "<p><wbr/><span>a</span></p>",
+            ),
+            (
+                "span:nth-child(2) { color: red }",
+                "<p><wbr/><span>a</span></p>",
+            ),
+            ("*:hover { color: red }", P),
+            ("p :lang(en) { margin: 0 }", P),
+            (
+                "@namespace h url(http://www.w3.org/1999/xhtml); h|wbr {}",
+                P,
+            ),
+            (
+                "span:hover + span { color: red }",
+                "<p><span>a</span><wbr/><span>b</span></p>",
+            ),
+            (
+                "span:hover:last-child { color: red }",
+                "<p><span>a</span><wbr/></p>",
+            ),
+            ("p:-moz-only-whitespace { color: red }", P),
+            (
+                "span:not(:first-child) { color: red }",
+                "<p><wbr/><span>a</span></p>",
+            ),
+            ("p { span { color: red } }", P),
+        ] {
+            assert!(
+                wbr_deleted(list_book("2.0", "", body, None)).is_some(),
+                "{body}"
+            );
+            assert_eq!(
+                wbr_deleted(list_book("2.0", "", body, Some(css))),
+                None,
+                "{css}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_inline_style_is_read_for_wbr_too() {
+        let style = "<style type=\"text/css\">* { margin: 0 }</style>";
+        assert_eq!(
+            wbr_deleted(list_book("2.0", style, "<p>a<wbr/>b</p>", None)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_stylesheet_that_does_not_decode_declines_wbr() {
+        let mut ws = list_book("2.0", "", "<p>a<wbr/>b</p>", None);
+        ws.set_bytes(
+            "s.css",
+            b"@charset \"utf-8\"; p { content: '\xff' }".to_vec(),
+        );
+        assert_eq!(wbr_deleted(ws), None);
     }
 
     // ---- fix.dir_case ------------------------------------------------

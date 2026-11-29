@@ -8,6 +8,26 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Added
+
+- `fix.wbr_epub2` deletes a `<wbr>` from an EPUB 2 document. EPUB 2's XHTML
+  1.1 has no such element, so each one is an error there; in EPUB 3 it is
+  allowed and left alone. It holds no text, so deleting it leaves the text
+  exactly as written. Writing a zero-width space instead would add a
+  character, which search, copy and text-to-speech would read. What is lost is
+  a place where a reader that honours `<wbr>` may wrap a long word or URL, so
+  it asks first. It declines a `<wbr>` with an attribute or any content, and a
+  document whose stylesheets could see the deletion. The case came from a
+  reader on MobileRead.
+
+### Changed
+
+- `fix.nested_list_in_list` now reads a stylesheet's `@namespace` rules
+  instead of declining the document, so it also reaches books whose
+  stylesheets calibre wrote. No book we measure changes.
+
 ## [0.46.1] - 2026-11-29
 
 ### Changed
