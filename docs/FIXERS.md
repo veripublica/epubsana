@@ -724,7 +724,8 @@ makes a test fail.
 > reader as a question (its preview shows the decoded characters).
 
 **Findings.**
-- `CSS-004` (no `rule`), located at a stylesheet: *@charset value 'X' names
+- `CSS-004` (no `rule`, or `css.charset.not_utf8_or_utf16` /
+  `css.encoding.utf32` once epubveri sends them), located at a stylesheet: *@charset value 'X' names
   E, which is not utf-8 or utf-16*. EPUB 3.3 (`#sec-css-req`) and OPS 2.0.1 §1.4.1.5
   allow a stylesheet only in UTF-8 or UTF-16. epubveri reads the byte-exact
   declaration of CSS Syntax 3 §3.2 (styloria's `charset_rule`).
@@ -3264,8 +3265,32 @@ spelling that mixes a raw character no fragment may hold with escapes
 (`#a b%41`); no such link is a valid URL, and the post-repair detect still
 reverts a rename that leaves one dangling.
 
+**A reference that names the id without a `#` (2026-12-03).** HTML and
+WAI-ARIA also point at an id by its bare name, always in the same document:
+
+- one id, the whole value: `for` on `<label>`, `form`, `list`,
+  `popovertarget`, `commandfor`, `aria-activedescendant`;
+- a space-separated list: `headers`, `for` on `<output>`, `itemref`,
+  `aria-controls`, `aria-describedby`, `aria-details`, `aria-errormessage`,
+  `aria-flowto`, `aria-labelledby`, `aria-owns`.
+
+From 0.7.0 to 0.47.0 the scan looked for `#value` only, so `<th id="1a">` with
+`<td headers="1a">` became `id="id_1a"` and the cell lost its header. Nothing
+reverted it: epubveri 0.52.0 reports no unresolved `headers` in EPUB 2. Found
+through bindery-cli's fix catalogue (epubsana#10). Now each is renamed in the
+same edit; in a list only the one name changes. The attributes are read from
+the parsed document, so text, a comment and `data-for` are never touched.
+The list is closed: `class="1a"` and `value="1"` name no id.
+Shelf (574 books, 2026-12-03): no invalid id is named this way, so the tests
+are the evidence.
+
 **When it declines.**
 
+- **A bare-name reference written with a character reference**
+  (`headers="1&#97;"`): the spelling to replace is not the id's own.
+- **A `<map>` whose `name` is the id.** HTML matches `usemap="#x"` against the
+  map's `name`, not its `id`, so moving the link to the new id would detach the
+  image map.
 - **An occurrence it cannot classify.** A `#value` that is not inside a quoted
   attribute value — an id selector in a stylesheet, a string in script, a mention
   in prose — cannot be rewritten with confidence, so the whole rename for that id
@@ -4125,7 +4150,8 @@ trial validation never declined anything here; the guard is pinned by tests on a
 > fixers). AutoSafe, as `fix.svg_attribute_case`: a case-only rename to what
 > an HTML reader already reads.
 
-**Finding.** `HTM-046` (no `rule`), located at a fixed-layout XHTML content
+**Finding.** `HTM-046` (no `rule`, or `layout.viewport.missing_meta` once
+epubveri sends it), located at a fixed-layout XHTML content
 document: *fixed-layout content document has no viewport meta element*.
 EPUB 3.3 §8.2.2.6 (`#sec-fxl-icb-html`) requires the initial containing block
 of such a document to come from a viewport `<meta>`, and appendix F

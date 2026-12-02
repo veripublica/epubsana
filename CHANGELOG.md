@@ -8,6 +8,28 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `fix.content_document_invalid_id` left behind the references that name an id
+  without a `#`. Renaming `<th id="1a">` to `id_1a` kept `headers="1a"` on the
+  table's cells, so a screen reader could no longer tell which header a cell
+  belongs to, and no validator finding showed it. `headers`, a label's `for`,
+  `aria-labelledby`, `aria-describedby` and the other HTML and WAI-ARIA
+  attributes of that kind are now renamed in the same edit. An id that is also
+  the `name` of an image map is left alone, since `usemap` follows the name.
+  Affected: 0.7.0 to 0.47.0, in a book where you approved this fix. Found
+  through the repair list of
+  [bindery-cli](https://github.com/VirInvictus/bindery-cli)
+  ([#10](https://github.com/veripublica/epubsana/issues/10)).
+
+### Changed
+
+- The fixers for `HTM-046`, `CSS-004`, `OPF-035` and `OPF-043` also accept the
+  `rule` keys a coming epubveri release gives those findings. Nothing changes
+  with the current one.
+
 ## [0.47.0] - 2026-11-29
 
 ### Added

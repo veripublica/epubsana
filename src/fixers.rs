@@ -3222,19 +3222,26 @@ fn lowercase_viewport_name(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// `HTM-046` (no `rule`): a fixed-layout XHTML document has no `<meta>`
+/// The key epubveri will give `HTM-046`, which has none up to 0.52.0.
+const VIEWPORT_MISSING_META: &str = "layout.viewport.missing_meta";
+
+/// `HTM-046`: a fixed-layout XHTML document has no `<meta>`
 /// named exactly `viewport`, but has one named `Viewport` (another case).
 /// HTML compares meta names ASCII case-insensitively (§4.2.5), so a reader
 /// already lays the page out by it; EPUB 3.3 appendix F wants the exact
 /// string. The value is lowercased in place. A trial on a copy of the book
 /// declines a document where any `(id, rule)` count rises (a `content` the viewport grammar rejects). See `docs/FIXERS.md`.
 fn viewport_name_case(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
-    let docs: BTreeSet<&str> = report
+    let mut rule = None;
+    let mut docs: BTreeSet<&str> = BTreeSet::new();
+    for m in report
         .messages
         .iter()
-        .filter(|m| m.id == "HTM-046" && m.rule.is_none())
-        .filter_map(|m| m.location.as_deref())
-        .collect();
+        .filter(|m| m.id == "HTM-046" && matches!(m.rule, None | Some(VIEWPORT_MISSING_META)))
+    {
+        rule = m.rule;
+        docs.extend(m.location.as_deref());
+    }
     let mut planned: BTreeMap<String, String> = BTreeMap::new();
     for doc in docs {
         if let Some(after) = ws
@@ -3260,8 +3267,8 @@ fn viewport_name_case(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     vec![ProposedFix {
         fix_id: "fix.viewport_name_case",
         addresses_id: "HTM-046".to_string(),
-        addresses_rule: None,
-        addresses_severity: addressed_severity(report, "HTM-046", None),
+        addresses_rule: rule,
+        addresses_severity: addressed_severity(report, "HTM-046", rule),
         tier: Tier::AutoSafe,
         title: format!(
             "Lowercase the viewport tag's name in {n} fixed-layout document{}",
@@ -6831,7 +6838,9 @@ fn content_document_invalid_ids(report: &Report, ws: &Workspace) -> Vec<Proposed
             rationale: "An XML id must be an NCName, and these are not — on this shelf they \
                  start with a digit. Each is sanitized to the nearest valid, unique name, and \
                  every reference that pointed at it is rewritten in the same edit: fragments \
-                 inside this document, links from other documents, and the NCX. References are \
+                 inside this document, the attributes that name an id (a table cell's \
+                 `headers`, a label's `for`, `aria-labelledby` and the like), links from \
+                 other documents, and the NCX. Links are \
                  resolved against the referring file's own directory, so a link meaning another \
                  document's identically-named id is left alone. If any occurrence cannot be \
                  resolved — a fragment in a stylesheet, in script or in prose — that id is not \
@@ -6979,6 +6988,100 @@ fn collect_id_selectors(css: &str, out: &mut Vec<IdSelector>) {
     }
 }
 
+/// Attributes whose whole value is one id of the same document (HTML,
+/// WAI-ARIA). `for` is here for `<label>`; on `<output>` it is a list.
+const ID_ATTRS: [&str; 6] = [
+    "for",
+    "form",
+    "list",
+    "popovertarget",
+    "commandfor",
+    "aria-activedescendant",
+];
+
+/// Attributes holding a space-separated list of such ids.
+const ID_LIST_ATTRS: [&str; 10] = [
+    "headers",
+    "itemref",
+    "aria-controls",
+    "aria-describedby",
+    "aria-details",
+    "aria-errormessage",
+    "aria-flowto",
+    "aria-labelledby",
+    "aria-owns",
+    "for",
+];
+
+/// One attribute that names an id of its own document without a `#`.
+struct BareIdRef {
+    /// The value's span in the document, and the value as parsed.
+    range: Range<usize>,
+    value: String,
+    list: bool,
+    /// `<map name>`, which `usemap="#x"` matches instead of an `id`.
+    map_name: bool,
+}
+
+/// Every [`BareIdRef`] in a content document, or `None` if it will not parse.
+fn bare_id_refs(text: &str) -> Option<Vec<BareIdRef>> {
+    let prepared = prepare_content_doc(text);
+    let doc = prepared.parse()?;
+    let mut out = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let element = node.tag_name().name();
+        for attr in node.attributes().filter(|a| a.namespace().is_none()) {
+            let name = attr.name();
+            let map_name = element == "map" && name == "name";
+            let list = ID_LIST_ATTRS.contains(&name) && (name != "for" || element == "output");
+            let one = ID_ATTRS.contains(&name) && (name != "for" || element == "label");
+            if map_name || list || one {
+                out.push(BareIdRef {
+                    range: prepared.unshift(attr.range_value()),
+                    value: attr.value().to_string(),
+                    list,
+                    map_name,
+                });
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The spans in `text` where `refs` name `id`, or `None` when one of them
+/// cannot be renamed: it is spelled with a character reference, or it is a
+/// `<map>`'s `name`.
+fn bare_id_spans(text: &str, refs: &[BareIdRef], id: &str) -> Option<Vec<Range<usize>>> {
+    let mut out = Vec::new();
+    for r in refs {
+        let named = if r.list {
+            r.value.split_ascii_whitespace().any(|t| t == id)
+        } else {
+            r.value == id
+        };
+        if !named {
+            continue;
+        }
+        let raw = text.get(r.range.clone())?;
+        if r.map_name || raw.contains('&') {
+            return None;
+        }
+        if !r.list {
+            out.push(r.range.clone());
+            continue;
+        }
+        let mut at = 0;
+        for token in raw.split(|c: char| c.is_ascii_whitespace()) {
+            if token == id {
+                let start = r.range.start + at;
+                out.push(start..start + token.len());
+            }
+            at += token.len() + 1;
+        }
+    }
+    Some(out)
+}
+
 /// A rename plan: the (old, new) pairs and every edit they imply, by file.
 struct IdRenamePlan {
     renames: Vec<(String, String)>,
@@ -7003,6 +7106,7 @@ fn plan_id_renames(ws: &Workspace, doc: &str, values: &BTreeSet<String>) -> Opti
         .filter_map(|n| ws.get_text(&n).map(|t| (n, t)))
         .collect();
     let selectors = css_id_selectors(ws, &files)?;
+    let bare_refs = bare_id_refs(&doc_text)?;
 
     let mut used = existing_ids(&doc_text);
     let mut renames = Vec::new();
@@ -7027,7 +7131,16 @@ fn plan_id_renames(ws: &Workspace, doc: &str, values: &BTreeSet<String>) -> Opti
         };
 
         // Every reference to this id, or a reason to abandon it.
-        let mut ref_edits: Vec<(String, MetaEdit)> = Vec::new();
+        let Some(bare) = bare_id_spans(&doc_text, &bare_refs, old) else {
+            continue;
+        };
+        let mut ref_edits: Vec<(String, MetaEdit)> = bare
+            .into_iter()
+            .map(|range| {
+                let replacement = new.clone();
+                (doc.to_string(), MetaEdit { range, replacement })
+            })
+            .collect();
         let mut resolvable = true;
         for (file, text) in &files {
             for (hash, span) in fragment_spans(text, old) {
@@ -10151,7 +10264,8 @@ fn compute_media_type_edits(
 
 /// The two findings for an XHTML file declared `text/html`: `OPF-035` (EPUB 2,
 /// warning, at the manifest `<item>`) and `OPF-043` (EPUB 3, error, at the spine
-/// `<itemref>`). Neither carries a rule.
+/// `<itemref>`). Neither carries a rule up to epubveri 0.52.0, so they are matched
+/// by id, and the proposal names whatever rule the finding has.
 const HTML_MEDIA_TYPE_IDS: [&str; 2] = ["OPF-035", "OPF-043"];
 
 /// `OPF-035` / `OPF-043`: a manifest item declares `text/html` for a file that is
@@ -10177,7 +10291,8 @@ const HTML_MEDIA_TYPE_IDS: [&str; 2] = ["OPF-035", "OPF-043"];
 /// that mean the detector could not look. `ConfirmNeeded`, like
 /// [`package_version`], for the same reason.
 fn html_media_type(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
-    let mut found: BTreeMap<(&str, &'static str), Vec<(u32, u32)>> = BTreeMap::new();
+    type Key<'a> = (&'a str, &'static str, Option<&'static str>);
+    let mut found: BTreeMap<Key, Vec<(u32, u32)>> = BTreeMap::new();
     for m in report
         .messages
         .iter()
@@ -10187,13 +10302,13 @@ fn html_media_type(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
             continue;
         };
         found
-            .entry((opf, m.id))
+            .entry((opf, m.id, m.rule))
             .or_default()
             .push((p.line, p.column));
     }
 
     let mut fixes = Vec::new();
-    for ((opf, id), positions) in found {
+    for ((opf, id, rule), positions) in found {
         let Some(text) = ws.get_text(opf) else {
             continue;
         };
@@ -10218,8 +10333,8 @@ fn html_media_type(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
         fixes.push(ProposedFix {
             fix_id: "fix.html_media_type",
             addresses_id: id.to_string(),
-            addresses_rule: None,
-            addresses_severity: addressed_severity(report, id, None),
+            addresses_rule: rule,
+            addresses_severity: addressed_severity(report, id, rule),
             tier: Tier::ConfirmNeeded,
             title: format!(
                 "Declare {n} XHTML file(s) application/xhtml+xml instead of text/html in {opf} \
@@ -11240,11 +11355,17 @@ type CharsetFindings = BTreeMap<String, (&'static str, Option<&'static str>, Opt
 type CharsetGroups =
     BTreeMap<(bool, &'static str, Option<&'static str>), Vec<(String, CharsetPlan)>>;
 
+/// The keys epubveri will give `CSS-004`, which has none up to 0.52.0.
+const CSS_CHARSET_NOT_UTF: &str = "css.charset.not_utf8_or_utf16";
+const CSS_ENCODING_UTF32: &str = "css.encoding.utf32";
+
 fn charset_findings(report: &Report) -> CharsetFindings {
     let mut out = CharsetFindings::new();
     for m in &report.messages {
         let key = match (m.id, m.rule) {
-            ("CSS-004", None) => (m.id, m.rule, None),
+            ("CSS-004", None | Some(CSS_CHARSET_NOT_UTF | CSS_ENCODING_UTF32)) => {
+                (m.id, m.rule, None)
+            }
             ("RSC-028", Some(XML_DECLARED_NON_UTF8 | OPF_DECLARED_NON_UTF8)) => {
                 (m.id, m.rule, m.params.first().cloned())
             }
@@ -14384,7 +14505,7 @@ mod tests {
         assert!(viewport_name_span(&fxl_book(&both).get_text("c.xhtml").unwrap()).is_none());
     }
 
-    /// Only the rule-less `HTM-046` is read, and only where it is located.
+    /// Only `HTM-046` without a rule or with its own key is read, and only where it is located.
     #[test]
     fn viewport_name_case_reads_only_its_finding() {
         let head = FXL_VIEWPORT.replace(r#"name="viewport""#, r#"name="Viewport""#);
@@ -14393,6 +14514,12 @@ mod tests {
         assert_eq!(viewport_name_case(&r, &ws).len(), 1);
         r.messages[0].rule = Some("htm.other");
         assert!(viewport_name_case(&r, &ws).is_empty());
+        // The key epubveri will send; the proposal then names it.
+        r.messages[0].rule = Some("layout.viewport.missing_meta");
+        r.messages[0].severity = Severity::Warning;
+        let fixes = viewport_name_case(&r, &ws);
+        assert_eq!(fixes[0].addresses_rule, r.messages[0].rule);
+        assert_eq!(fixes[0].addresses_severity, r.messages[0].severity);
         r.messages[0].rule = None;
         r.messages[0].location = Some("nav.xhtml".to_string());
         assert!(viewport_name_case(&r, &ws).is_empty());
@@ -14454,13 +14581,20 @@ mod tests {
             );
             assert_eq!(finding_keys(&ws), baseline, "{label}");
         }
-        // Through `plan`, first, and only rule-less `CSS-004` is read.
+        // Through `plan`, first, and only `CSS-004` without a rule or with one
+        // of its own keys is read.
         let ws = with_entry(&plain_book(), "s.css", b"@charset \"latin1\";\np {}");
         let mut report = ws.detect().unwrap();
         assert_eq!(
             plan(&report, &ws, crate::Goal::Valid)[0].fix_id,
             "fix.charset_label"
         );
+        for rule in ["css.charset.not_utf8_or_utf16", "css.encoding.utf32"] {
+            for m in &mut report.messages {
+                m.rule = Some(rule);
+            }
+            assert_eq!(charset_fixes(&report, &ws)[0].addresses_rule, Some(rule));
+        }
         for m in &mut report.messages {
             m.rule = Some("css.other");
         }
@@ -15988,6 +16122,58 @@ mod tests {
         assert!(
             out.contains(r##"href="#id_09""##),
             "the link must follow the anchor: {out}"
+        );
+    }
+
+    /// Every attribute that names an id without a `#` follows the rename, and
+    /// in a list only that name changes.
+    #[test]
+    fn a_bare_name_reference_moves_with_the_id() {
+        let plan_out = |body: &str| {
+            let html = format!(r#"<html><body><p id="1a">x</p>{body}</body></html>"#);
+            let ws = container(&[("c.xhtml", html.as_str())]);
+            planned(&ws, "c.xhtml", &["1a"]).map(|p| applied(&ws, &p, "c.xhtml"))
+        };
+        let expect = |body: &str, want: &str| {
+            let html = format!(r#"<html><body><p id="id_1a">x</p>{want}</body></html>"#);
+            assert_eq!(plan_out(body), Some(html), "{body}");
+        };
+        for name in ID_ATTRS {
+            let body = |v: &str| format!(r#"<label {name}="{v}"/>"#);
+            expect(&body("1a"), &body("id_1a"));
+            // One id, not a list: this names an id with a space in it.
+            expect(&body("1a b"), &body("1a b"));
+        }
+        for name in ID_LIST_ATTRS {
+            let body = |v: &str| format!("<output {name}='{v}'/>");
+            expect(&body("1a"), &body("id_1a"));
+            expect(&body("b  1a\n1ab 1a"), &body("b  id_1a\n1ab id_1a"));
+        }
+        // No reference: another element's `for`, another attribute, text.
+        for same in [
+            r#"<script for="1a"/>"#,
+            r#"<i class="1a" title="1a" data-for="1a"/>"#,
+            r#"<i xmlns:x="urn:x" x:headers="1a"/>"#,
+            r#"<!-- headers="1a" --> headers="1a""#,
+            r#"<map name="b"/>"#,
+            r#"<a name="1a"/>"#,
+        ] {
+            expect(same, same);
+        }
+        // Declined: a spelling that is not the id's own, and an image map.
+        assert_eq!(plan_out(r#"<td headers="1&#97;"/>"#), None);
+        assert_eq!(plan_out(r##"<map name="1a"/><img usemap="#1a"/>"##), None);
+    }
+
+    /// The entity declarations injected to parse the document shift the spans.
+    #[test]
+    fn a_bare_name_reference_is_found_after_a_named_entity() {
+        let html = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n<html><body>&nbsp;<p id=\"1a\">x</p><td headers=\"1a\"/></body></html>";
+        let ws = container(&[("c.xhtml", html)]);
+        let plan = planned(&ws, "c.xhtml", &["1a"]).unwrap();
+        assert_eq!(
+            applied(&ws, &plan, "c.xhtml"),
+            html.replace("\"1a\"", "\"id_1a\"")
         );
     }
 
@@ -19284,6 +19470,19 @@ mod tests {
             1,
             "the fixture must carry the finding"
         );
+        // Under the key epubveri will send, the proposal names it and keeps the
+        // finding's own severity, a warning.
+        let mut keyed = ws.detect().unwrap();
+        for m in keyed.messages.iter_mut().filter(|m| m.id == "OPF-035") {
+            m.rule = Some("opf.manifest_item.text_html_media_type");
+        }
+        let fixes = html_media_type(&keyed, &ws);
+        assert_eq!(
+            fixes[0].addresses_rule,
+            Some("opf.manifest_item.text_html_media_type")
+        );
+        assert_eq!(fixes[0].addresses_severity, Severity::Warning);
+
         let fixes = html_media_type(&ws.detect().unwrap(), &ws);
         assert_eq!(fixes.len(), 1);
         assert_eq!(fixes[0].addresses_id, "OPF-035");

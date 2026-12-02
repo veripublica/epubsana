@@ -557,7 +557,13 @@ type Key = (&'static str, Option<&'static str>);
 /// A fatal is the other way in (the document could not be read at all) and is
 /// counted beside these, not listed here, because it is a severity rather than
 /// a rule.
-const BLINDING_RULES: &[&str] = &["opf.package.unrecognized_version"];
+///
+/// The last two are [`BLINDING_IDS`] under the keys epubveri will give them.
+const BLINDING_RULES: &[&str] = &[
+    "opf.package.unrecognized_version",
+    "opf.manifest_item.text_html_media_type",
+    "opf.spine.non_content_no_fallback",
+];
 
 /// The same, for findings that carry no rule and are matched by id.
 ///
@@ -930,6 +936,28 @@ pub(crate) mod tests {
                 .any(|m| m.location.as_deref() == Some("c1.xhtml")),
             "the chapter is read now"
         );
+    }
+
+    /// A finding that means the detector could not look counts as one whether
+    /// it comes without a rule or with the key epubveri will give it.
+    #[test]
+    fn a_blinding_finding_is_counted_with_and_without_its_key() {
+        let ws = Workspace::load(&fixture_epub()).unwrap();
+        let mut r = ws.detect().unwrap();
+        let m = r.messages[0].clone();
+        for (id, key) in [
+            ("OPF-035", "opf.manifest_item.text_html_media_type"),
+            ("OPF-043", "opf.spine.non_content_no_fallback"),
+        ] {
+            for (rule, blind) in [(None, 1), (Some(key), 1), (Some("opf.other"), 0)] {
+                let mut one = m.clone();
+                one.id = id;
+                one.rule = rule;
+                one.severity = epubveri::report::Severity::Warning;
+                r.messages = vec![one];
+                assert_eq!(Tally::of(&r).blind, blind, "{id} {rule:?}");
+            }
+        }
     }
 
     /// The EPUB 2 half: epubveri checks a `text/html` item's references but not
