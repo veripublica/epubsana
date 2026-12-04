@@ -8,6 +8,25 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Added
+
+- `fix.link_target` deletes `target` from a link in an EPUB 2 book, where the
+  attribute does not exist, and from an `<a>` with no `href` in EPUB 3, where it
+  does nothing. The address and the text stay. A reader built on a browser may
+  have opened the link in a new window and will now open it as it opens any
+  other link, so it asks first. It declines a book whose CSS reads the
+  attribute.
+- `fix.text_nfc` writes EPUB 2 text in Unicode Normalization Form C, which EPUB 2
+  requires: a `u` followed by a separate mark becomes `ü`. Unicode defines the
+  two as the same text, so it is applied without a question under
+  `--auto-safe`. It changes text, metadata and attributes that hold text, and
+  declines a file where a file name, link, id or class would have to change, or
+  where a character would be replaced by one that can look different.
+
+epubveri reports these findings since 0.54.0, which epubsana took in 0.48.0.
+
 ## [0.48.0] - 2026-12-04
 
 ### Fixed

@@ -90,6 +90,8 @@ grows one carefully-argued entry at a time.
 | `RSC-005` | `ncx.schema_violation` (`missing_attribute`, `params` = `[element, "id"]`) | ConfirmNeeded | An NCX `navPoint` has no `id`, which the NCX grammar requires | [Give it a new id, unique in the NCX](#rsc-005--an-ncx-navpoint-with-no-id) |
 | `RSC-005` | `opf.content_document.schema_violation` (`element_not_allowed`, `params[0]` = `ul`/`ol`, inside a list) | ConfirmNeeded | A nested list sits directly in its parent list, after an `<li>`, instead of inside it | [Move it into the end of the `<li>` before it](#rsc-005--a-nested-list-sitting-directly-in-its-parent-list) |
 | `RSC-005` | `opf.content_document.schema_violation` (`element_not_allowed`, `params[0]` = `wbr`, EPUB 2) | ConfirmNeeded | A `<wbr>` line break opportunity, which EPUB 2's XHTML 1.1 does not have | [Delete it; never write a character in its place](#rsc-005--wbr-in-an-epub-2-document) |
+| `RSC-005` | `opf.content_document.schema_violation` (`attribute_not_allowed`, `target`, EPUB 2), `htm.attribute.not_for_element` (`target` on an `<a>` with no `href`) | ConfirmNeeded | `target` on a link, which names the window it opens in and which EPUB 2 does not have | [Delete the attribute; the link stays](#rsc-005--target-on-a-link) |
+| `SPEC-009` | `opf.content_document.not_nfc`, `opf.package.not_nfc`, `svg.not_nfc` | AutoSafe | EPUB 2 text where a letter and its mark are two characters instead of one | [Write each in its NFC form, in text only](#spec-009--epub-2-text-that-is-not-in-unicode-normalization-form-c) |
 
 **A note on structural fixers.** Fixers that must locate an element (rather than
 match a token) parse the document with `roxmltree` using `allow_dtd: true`, the
@@ -4705,3 +4707,119 @@ stands. On copies of the 2 books upgraded by epublift, the fixer proposes one
 deletion each, `CSS-001` goes to 0, and the only line removed from
 `stylesheet.css` is `direction: ltr;`. Both copies keep other errors. No reader
 opened them.
+
+---
+
+## RSC-005 — `target` on a link
+
+**Findings.**
+
+- `opf.content_document.schema_violation`, kind `attribute_not_allowed`,
+  `params` = `["target"]`, `element_path` ending in `/@target` on an `<a>`,
+  `<area>` or `<base>`, in EPUB 2: *attribute "target" is not allowed on "a" in
+  EPUB 2*. The attribute belongs to XHTML's Target module (XHTML Modularization
+  §5.12), which XHTML 1.1 does not include, and OPS 2.0.1 §1.4.1.2 holds a
+  document to XHTML 1.1. epubcheck 5.4.0 accepts it; epubveri reports it since
+  0.54.0.
+- `htm.attribute.not_for_element`, `params` = `["a", "target"]`, in EPUB 3: an
+  `<a>` with `target` and no `href`.
+
+**Fix** (`fix.link_target`, ConfirmNeeded). Delete the reported `target`
+attribute, with the whitespace before it. The link, its other attributes, its
+text and every other byte stay. One proposal for the whole book.
+
+    <a href="https://example.org/" target="_blank">example.org</a>
+    →
+    <a href="https://example.org/">example.org</a>
+
+**Why there is one answer.** `target` names the window or frame a link opens
+in. EPUB 2 has no attribute for that, so there is nothing to convert it to, and
+where the link goes is in `href`, which is not touched. Without an `href` the
+element is not a link and the attribute does nothing in either version.
+
+**Why it asks first.** A conforming EPUB 2 reader ignores the attribute. A
+reader built on a browser may follow it and open the address in a new window;
+afterwards it opens it as it opens any other link.
+
+**When it declines.**
+
+- **The CSS reads the attribute** (`a[target="_blank"]`, `attr(target)`). In any
+  stylesheet of the book this declines the book; in a `<style>`, that document.
+  So does a stylesheet that cannot be read losslessly.
+- **The document does not parse, or a byte of it is not UTF-8.** Writing it back
+  would lose that byte.
+- **An invalid value in EPUB 3** (`target="_new"`, kind
+  `invalid_attribute_value`). Browsers open a window for it, so `_blank` and
+  deleting are both possible, and neither is the only one.
+
+**Measured (2026-12-04, epubveri 0.55.0).** 27 findings in 11 of 574 books, all
+`target="_blank"`: 26 in 10 EPUB 2 books, 25 of them on a link to an outside
+address and one on an `<a>` with no `href`, and one in an EPUB 3 book with no
+`href`. No stylesheet in those books mentions `target`.
+
+---
+
+## SPEC-009 — EPUB 2 text that is not in Unicode Normalization Form C
+
+**Finding.** `opf.content_document.not_nfc`, `opf.package.not_nfc` or
+`svg.not_nfc`, **error**, EPUB 2 only, once per file at the first place;
+`params` = the sequence found and its NFC form. OPS 2.0.1 §1.3.6 and OPF 2.0.1
+§1.3.4: "To aid Reading Systems in implementing consistent searching and sorting
+behavior it is required that Unicode Normalization Form C (NFC) be used".
+epubcheck 5.4.0 does not check it; epubveri does since 0.54.0.
+
+**Fix** (`fix.text_nfc`, AutoSafe). Replace each sequence that NFC composes or
+reorders by its NFC form: `u` + U+0308 becomes `ü`. The whole file is converted,
+since the finding names only the first place. One proposal per file; the preview
+counts the sequences and gives the code points, because the two spellings look
+the same.
+
+**Why there is one answer, and why it is safe.** The two spellings are
+canonically equivalent: Unicode defines them as the same text (conformance
+clause C7 lets a process that does not modify the text exchange them). Searching
+for `ü` finds both only in a reader that normalizes. The change can also help
+the page: two shelf books embed fonts and have this finding in their text. Six
+of their seven fonts have the composed letters, and only one has a combining
+mark, so in the others the mark has to come from another font.
+
+**Never the file as one string.** Each run of text and each attribute value is
+converted on its own, as epubveri reads them. NFC of the whole file would join a
+tag's `>` with a following U+0338 into `≯` and break the markup. Character
+references, comments, processing instructions and the DOCTYPE are not read and
+not changed.
+
+**Only text.** A sequence may be changed in:
+
+- text and CDATA of a content document or SVG, except in `<style>` and
+  `<script>`;
+- `alt`, `title`, `summary` and `abbr`, and `content` on an XHTML `<meta>`;
+- in the package document: the text of the metadata elements except
+  `dc:identifier`, `opf:file-as`, `content` on a `<meta>` not named `cover`, and
+  `title` on a guide `<reference>`.
+
+**When it declines, the whole file.** Leaving one place would leave the finding.
+
+- **A sequence anywhere else:** an `href`, `src`, `id`, `class` or any name.
+  Those are compared with other files, with CSS or with the names in the
+  container, and a reader that compares the bytes would stop finding them.
+  `dc:identifier` is also the key of obfuscated fonts and is repeated in the NCX.
+- **A character NFC replaces by a single other one** (a singleton): U+2329 `〈`
+  becomes U+3008, which is wide and belongs to Chinese and Japanese text, and a
+  CJK compatibility ideograph loses its variant form. Unicode calls them
+  equivalent; a reader can see a different character. The rule has no list of
+  exceptions, so the ångström sign U+212B, which looks like `Å`, declines too.
+- **The book's CSS reads a changed attribute** (`img[alt="…"]`). The package
+  document is not styled, so this is not asked there.
+- The file does not parse, or a byte of it is not UTF-8.
+
+**Not touched:** the NCX. epubveri does not report it there.
+
+**Measured (2026-12-04, epubveri 0.55.0).** 26 findings in 12 of 574 books.
+Converting by the rules above repairs 23 in 10 books. Declined: one package
+document whose `href` names an image with a decomposed file name, and two
+documents of one book with U+2329 and U+232A.
+
+**The two together (A/B against 0.48.0, every fix approved).** 21 of 574 books
+change, 11 through `fix.link_target` and 10 through `fix.text_nfc`, none
+reverted. 11 of them now end valid: the same 11 that stopped with epubveri
+0.55.0. In epub-test-books 6 sets change, and all 6 end valid.

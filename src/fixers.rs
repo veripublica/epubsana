@@ -101,6 +101,7 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(anchor_name_attrs(report, ws));
     fixes.extend(br_clear_without_float(report, ws));
     fixes.extend(body_link_colors(report, ws));
+    fixes.extend(link_target(report, ws));
     fixes.extend(viewport_name_case(report, ws));
     fixes.extend(adept_meta_value(report, ws));
     fixes.extend(svg_attribute_case(report, ws));
@@ -138,6 +139,8 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(css_missing_image(report, ws));
     fixes.extend(css_direction_ltr(report, ws));
     fixes.extend(navdoc_empty_navs(report, ws));
+    // After every fix that edits text, so that it converts what they wrote.
+    fixes.extend(text_nfc(report, ws));
     fixes.extend(mimetype_packaging(report, ws));
     fixes.extend(mimetype_content(report, ws));
     fixes.extend(empty_directories(report, ws));
@@ -183,6 +186,8 @@ pub fn handled_rules() -> &'static [&'static str] {
         "css.property.direction_or_bidi",
         "css.stylesheet.unterminated",
         "css.url.missing_resource",
+        // One shape inside it: `target` on an `<a>` with no `href`.
+        "htm.attribute.not_for_element",
         "htm.doctype.epub2_unrecognized_public_id",
         "htm.doctype.epub3_obsolete_public_id",
         "htm.entity.missing_semicolon",
@@ -217,6 +222,7 @@ pub fn handled_rules() -> &'static [&'static str] {
         "opf.content_document.malformed_absolute_url",
         "opf.content_document.malformed_relative_url",
         "opf.content_document.no_interactive_in_a__a",
+        "opf.content_document.not_nfc",
         "opf.content_document.property_used_undeclared",
         "opf.content_document.reference_missing_resource",
         // Several shapes inside it, each matched on its kind and params.
@@ -240,6 +246,7 @@ pub fn handled_rules() -> &'static [&'static str] {
         "opf.ncx.content_src_missing_resource",
         "opf.ncx.content_src_unencoded_space",
         "opf.package.dc_value_not_empty",
+        "opf.package.not_nfc",
         "opf.package.opf_identifier_not_empty",
         "opf.package.schema_violation",
         "opf.package.unique_identifier_unresolved",
@@ -252,6 +259,7 @@ pub fn handled_rules() -> &'static [&'static str] {
         "opf.spine.toc_media_type_not_ncx",
         "svg.attributes.attribute_not_allowed",
         "svg.elements.element_not_allowed",
+        "svg.not_nfc",
         "xml.encoding.declared_non_utf8",
     ]
 }
@@ -3072,7 +3080,7 @@ fn br_clear_without_float(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
         let Some(text) = ws.get_text(&doc) else {
             continue;
         };
-        let Some(all) = br_clears(&text) else {
+        let Some(all) = attrs_on(&text, &["br"], "clear") else {
             continue; // won't parse — decline
         };
         let picked: BTreeSet<usize> = all
@@ -3127,7 +3135,7 @@ fn br_clear_without_float(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
         apply_fn: Box::new(move |ws: &mut Workspace| {
             for (doc, picked, total) in &docs_for_apply {
                 if let Some(text) = ws.get_text(doc)
-                    && let Some(spans) = br_clear_spans_at(&text, picked, *total)
+                    && let Some(spans) = attr_spans_at(&text, &["br"], "clear", picked, *total)
                 {
                     let edits = spans
                         .into_iter()
@@ -3143,47 +3151,49 @@ fn br_clear_without_float(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     }]
 }
 
-/// Every XHTML `<br>` carrying `clear`, in document order: its element path
-/// and the span to delete (the attribute with the whitespace before it).
-/// `None` (decline) if the document doesn't parse.
-fn br_clears(text: &str) -> Option<Vec<(String, Range<usize>)>> {
+/// Every XHTML element named in `elements` that carries `attr`, in document
+/// order: its element path and the span to delete (the attribute with the
+/// whitespace before it). `None` (decline) if the document doesn't parse.
+fn attrs_on(text: &str, elements: &[&str], attr: &str) -> Option<Vec<(String, Range<usize>)>> {
     let prepared = prepare_content_doc(text);
     let doc = prepared.parse()?;
     let mut out = Vec::new();
     for node in doc
         .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "br")
+        .filter(|n| n.is_element() && elements.contains(&n.tag_name().name()))
     {
         let Some(path) = xhtml_element_path(node) else {
             continue;
         };
-        let Some(attr) = node
+        let Some(found) = node
             .attributes()
-            .find(|a| a.namespace().is_none() && a.name() == "clear")
+            .find(|a| a.namespace().is_none() && a.name() == attr)
         else {
             continue;
         };
         out.push((
             path,
-            attr_span_with_leading_space(text, prepared.unshift(attr.range())),
+            attr_span_with_leading_space(text, prepared.unshift(found.range())),
         ));
     }
     Some(out)
 }
 
 /// The spans to delete when the fix is applied: the `picked` ones, counted
-/// among the document's `<br clear>` elements in order. The plan picks them
-/// by `element_path` on the original text, but a fix applied before this one
-/// can move them (`fix.bare_text_in_body` wraps text in a `<div>`), so the
-/// paths no longer match. No other fixer adds or removes a `clear`, so the
-/// k-th `<br clear>` is still the same element. If the count has changed,
-/// that is not known, and the document is left alone (`None`).
-fn br_clear_spans_at(
+/// among the [`attrs_on`] of the document in order. The plan picks them by
+/// `element_path` on the original text, but a fix applied before this one can
+/// move them (`fix.bare_text_in_body` wraps text in a `<div>`), so the paths no
+/// longer match. No other fixer adds or removes a `clear` on a `<br>` or a
+/// `target` on a link, so the k-th is still the same element. If the count has
+/// changed, that is not known, and the document is left alone (`None`).
+fn attr_spans_at(
     text: &str,
+    elements: &[&str],
+    attr: &str,
     picked: &BTreeSet<usize>,
     total: usize,
 ) -> Option<Vec<Range<usize>>> {
-    let all = br_clears(text)?;
+    let all = attrs_on(text, elements, attr)?;
     if all.len() != total {
         return None;
     }
@@ -3194,6 +3204,436 @@ fn br_clear_spans_at(
             .map(|(_, (_, span))| span)
             .collect(),
     )
+}
+
+/// The elements whose `target` [`link_target`] deletes: those XHTML's Target
+/// module puts it on (§5.12), frames and forms aside.
+const TARGET_ELEMENTS: [&str; 3] = ["a", "area", "base"];
+
+/// `RSC-005`: `target` on a link, which EPUB 2's XHTML 1.1 does not have
+/// (`attribute_not_allowed`), or on an `<a>` with no `href` in EPUB 3
+/// (`htm.attribute.not_for_element`). It names the window a link opens in;
+/// where the link goes is `href`, which stays. Deleted where no CSS of the book
+/// reads it. One proposal for the whole book, `ConfirmNeeded`: a reader built
+/// on a browser may open the link in a new window today. See `docs/FIXERS.md`.
+fn link_target(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    const EPUB2_RULE: &str = "opf.content_document.schema_violation";
+    const EPUB3_RULE: &str = "htm.attribute.not_for_element";
+    // document -> the reported elements' paths, `/@target` stripped
+    let mut by_doc: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut rule = EPUB2_RULE;
+    for m in &report.messages {
+        // An invalid value (`target="_new"` in EPUB 3) has another kind.
+        if !is_schema_violation(m, EPUB2_RULE, ViolationKind::AttributeNotAllowed)
+            && m.rule != Some(EPUB3_RULE)
+        {
+            continue;
+        }
+        let (Some(doc), Some(path)) = (
+            m.location.as_deref(),
+            m.element_path.as_ref().and_then(svg_reported_path),
+        ) else {
+            continue;
+        };
+        let Some(element) = path.strip_suffix("/@target") else {
+            continue;
+        };
+        if m.rule == Some(EPUB3_RULE) {
+            rule = EPUB3_RULE;
+        }
+        by_doc
+            .entry(doc.to_string())
+            .or_default()
+            .insert(element.to_string());
+    }
+    if by_doc.is_empty() {
+        return Vec::new();
+    }
+    let Some(sheets) = book_stylesheets(ws) else {
+        return Vec::new();
+    };
+    if sheets.iter().any(|css| css_reads_attribute(css, "target")) {
+        return Vec::new();
+    }
+
+    let mut docs: Vec<(String, BTreeSet<usize>, usize)> = Vec::new();
+    for (doc, reported) in by_doc {
+        if !is_utf8(ws, &doc) {
+            continue;
+        }
+        let Some(text) = ws.get_text(&doc) else {
+            continue;
+        };
+        let Some(all) = attrs_on(&text, &TARGET_ELEMENTS, "target") else {
+            continue;
+        };
+        if inline_styles(&text)
+            .iter()
+            .any(|css| css_reads_attribute(css, "target"))
+        {
+            continue;
+        }
+        let picked: BTreeSet<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, (path, _))| reported.contains(path))
+            .map(|(i, _)| i)
+            .collect();
+        if !picked.is_empty() {
+            docs.push((doc, picked, all.len()));
+        }
+    }
+    if docs.is_empty() {
+        return Vec::new();
+    }
+
+    let n: usize = docs.iter().map(|(_, picked, _)| picked.len()).sum();
+    let files = docs.len();
+    let preview: Vec<Change> = docs
+        .iter()
+        .map(|(doc, picked, _)| Change {
+            path: doc.clone(),
+            note: format!(
+                "drop target= from {} link{}; where it goes stays",
+                picked.len(),
+                if picked.len() == 1 { "" } else { "s" }
+            ),
+        })
+        .collect();
+
+    vec![ProposedFix {
+        fix_id: "fix.link_target",
+        addresses_id: "RSC-005".to_string(),
+        addresses_rule: Some(rule),
+        addresses_severity: addressed_severity(report, "RSC-005", Some(rule)),
+        tier: Tier::ConfirmNeeded,
+        title: format!(
+            "Drop `target` from {n} link{} in {files} file{}",
+            if n == 1 { "" } else { "s" },
+            if files == 1 { "" } else { "s" }
+        ),
+        rationale: "`target` names the window a link opens in. EPUB 2 has no such attribute, \
+                    and on an <a> with no href it does nothing in any version. The address in \
+                    href, the text and every other attribute stay. What can change: a reader \
+                    built on a browser may have opened the link in a new window, and will now \
+                    open it as it opens any other link."
+            .to_string(),
+        preview,
+        apply_fn: Box::new(move |ws: &mut Workspace| {
+            for (doc, picked, total) in &docs {
+                if let Some(text) = ws.get_text(doc)
+                    && let Some(spans) =
+                        attr_spans_at(&text, &TARGET_ELEMENTS, "target", picked, *total)
+                {
+                    let edits = spans
+                        .into_iter()
+                        .map(|range| MetaEdit {
+                            range,
+                            replacement: String::new(),
+                        })
+                        .collect();
+                    ws.set_text(doc, apply_edits(&text, edits));
+                }
+            }
+        }),
+    }]
+}
+
+/// Whether every byte of a markup file is UTF-8. [`Workspace::get_text`] reads
+/// any other byte as U+FFFD, and writing that back would lose it.
+fn is_utf8(ws: &Workspace, name: &str) -> bool {
+    ws.raw(name).is_some_and(|b| std::str::from_utf8(b).is_ok())
+}
+
+/// The CSS text of every `<style>` in a markup document; none if it does not
+/// parse.
+fn inline_styles(text: &str) -> Vec<String> {
+    let prepared = prepare_content_doc(text);
+    let Some(doc) = prepared.parse() else {
+        return Vec::new();
+    };
+    doc.descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "style")
+        .map(|n| {
+            n.descendants()
+                .filter(|d| d.is_text())
+                .filter_map(|d| d.text())
+                .collect()
+        })
+        .collect()
+}
+
+/// Whether `css` may read the attribute `name`: in an attribute selector
+/// (`a[target]`) or through `attr()`. Read from the text between the brackets,
+/// so it can say yes to a `[target]` that is a grid line name; that only
+/// declines. An escape there could spell any name, so it says yes too.
+fn css_reads_attribute(css: &str, name: &str) -> bool {
+    let css = css.to_ascii_lowercase();
+    let within = |open: &str, close: char| {
+        css.match_indices(open).any(|(at, _)| {
+            let rest = &css[at + open.len()..];
+            let inner = &rest[..rest.find(close).unwrap_or(rest.len())];
+            inner.contains(name) || inner.contains('\\')
+        })
+    };
+    within("[", ']') || within("attr(", ')')
+}
+
+/// `SPEC-009`'s rules: the package document, a content document, an SVG.
+const PACKAGE_NOT_NFC: &str = "opf.package.not_nfc";
+const NOT_NFC_RULES: [&str; 3] = [
+    "opf.content_document.not_nfc",
+    PACKAGE_NOT_NFC,
+    "svg.not_nfc",
+];
+
+/// `SPEC-009`, EPUB 2: text not in Unicode Normalization Form C. Writes each
+/// sequence NFC composes or reorders in its NFC form, in text and in the
+/// attributes that hold text; a sequence anywhere else, or a character whose
+/// NFC is another single character, declines the file. `AutoSafe`: the two
+/// spellings are canonically equivalent, and look the same, so a reader asked
+/// about it could not tell them apart. See `docs/FIXERS.md`.
+fn text_nfc(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let found: BTreeMap<&str, &'static str> = report
+        .messages
+        .iter()
+        .filter_map(|m| {
+            let rule = m.rule.filter(|r| NOT_NFC_RULES.contains(r))?;
+            Some((m.location.as_deref()?, rule))
+        })
+        .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let Some(sheets) = book_stylesheets(ws) else {
+        return Vec::new();
+    };
+    let mut fixes = Vec::new();
+    for (file, rule) in found {
+        let package = rule == PACKAGE_NOT_NFC;
+        if !is_utf8(ws, file) {
+            continue;
+        }
+        let Some(text) = ws.get_text(file) else {
+            continue;
+        };
+        let Some(edits) = plan_nfc(&text, package, &sheets) else {
+            continue;
+        };
+        let n = edits.len();
+        let mut kinds: Vec<String> = Vec::new();
+        for e in &edits {
+            let kind = format!(
+                "{} → {}",
+                code_points(&text[e.range.clone()]),
+                code_points(&e.replacement)
+            );
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        let more = kinds.len().saturating_sub(4);
+        kinds.truncate(4);
+        if more > 0 {
+            kinds.push(format!("{more} more"));
+        }
+        let file_for_apply = file.to_string();
+        fixes.push(ProposedFix {
+            fix_id: "fix.text_nfc",
+            addresses_id: "SPEC-009".to_string(),
+            addresses_rule: Some(rule),
+            addresses_severity: addressed_severity(report, "SPEC-009", Some(rule)),
+            tier: Tier::AutoSafe,
+            title: format!(
+                "Write {n} letter{} as one character instead of a letter and a mark in {file}",
+                if n == 1 { "" } else { "s" }
+            ),
+            rationale: "EPUB 2 requires text in Unicode Normalization Form C, where a letter such \
+                        as ü is one character and not a u followed by a separate mark. Unicode \
+                        defines the two spellings as the same text, so nothing is added, removed \
+                        or reworded; searching finds the word, and a font that has the letter but \
+                        not the mark can draw it. File names, links, ids and classes are not \
+                        touched."
+                .to_string(),
+            preview: vec![Change {
+                path: file.to_string(),
+                note: format!("{n}×: {}", kinds.join(", ")),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some(text) = ws.get_text(&file_for_apply)
+                    && let Some(sheets) = book_stylesheets(ws)
+                    && let Some(edits) = plan_nfc(&text, package, &sheets)
+                {
+                    ws.set_text(&file_for_apply, apply_edits(&text, edits));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// `U+0075 U+0308`.
+fn code_points(s: &str) -> String {
+    s.chars()
+        .map(|c| format!("U+{:04X}", c as u32))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The edits that put `text`, a well-formed XML document, in NFC. Each run of
+/// text and each attribute value is a string of its own, as epubveri reads
+/// them: across a tag's end, `>` and U+0338 would compose to `≯`. Comments,
+/// processing instructions and the DOCTYPE are skipped, as there. `None`
+/// (decline) if nothing is to change, the document does not parse, or a change
+/// falls where [`text_nfc`] does not write.
+fn plan_nfc(text: &str, package: bool, sheets: &[String]) -> Option<Vec<MetaEdit>> {
+    prepare_content_doc(text).parse()?;
+    let doctype = doctype_span(text);
+    let mut edits = Vec::new();
+    // Names of the open elements, without prefixes.
+    let mut open: Vec<&str> = Vec::new();
+    let mut attributes: BTreeSet<&str> = BTreeSet::new();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let until = |end: &str| rest.find(end).map_or(rest.len(), |p| p + end.len());
+        if !rest.starts_with('<') {
+            let len = rest.find('<').unwrap_or(rest.len());
+            nfc_edits(text, at..at + len, text_may_change(&open), &mut edits)?;
+            at += len;
+        } else if let Some(d) = doctype.as_ref().filter(|d| d.start == at) {
+            at = d.end;
+        } else if rest.starts_with("<!--") {
+            at += until("-->");
+        } else if rest.starts_with("<?") {
+            at += until("?>");
+        } else if rest.starts_with("<![CDATA[") {
+            let len = until("]]>");
+            nfc_edits(text, at..at + len, text_may_change(&open), &mut edits)?;
+            at += len;
+        } else if rest.starts_with("</") {
+            open.pop();
+            at += until(">");
+        } else {
+            let end = at + start_tag_len(rest)?;
+            let tag = &text[at..end];
+            let name_len = tag[1..].find(|c: char| is_xml_space(c) || matches!(c, '/' | '>'))?;
+            let name = local_name(&tag[1..1 + name_len]);
+            let values = tag_values(tag)?;
+            let cover = values
+                .iter()
+                .any(|(a, v)| *a == "name" && &tag[v.clone()] == "cover");
+            for (attr, v) in &values {
+                let before = edits.len();
+                let may = attr_may_change(attr, cover);
+                nfc_edits(text, at + v.start..at + v.end, may, &mut edits)?;
+                if edits.len() > before {
+                    attributes.insert(attr);
+                }
+            }
+            if !tag.ends_with("/>") {
+                open.push(name);
+            }
+            at = end;
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let selected = |css: &String| attributes.iter().any(|a| css_reads_attribute(css, a));
+    if !package && (sheets.iter().any(selected) || inline_styles(text).iter().any(selected)) {
+        return None;
+    }
+    Some(edits)
+}
+
+/// `name` without its namespace prefix.
+fn local_name(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+/// The attributes of a start tag as written: each name, with its prefix, and
+/// the range of its value without the quotes.
+fn tag_values(tag: &str) -> Option<Vec<(&str, Range<usize>)>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(eq) = tag[at..].find('=').map(|p| at + p) {
+        let name = tag[at..eq].trim_end_matches(is_xml_space);
+        let name = &name[name.rfind(is_xml_space).map_or(0, |p| p + 1)..];
+        let open = eq + tag[eq..].find(['"', '\''])?;
+        let quote = tag[open..].chars().next()?;
+        let close = open + 1 + tag[open + 1..].find(quote)?;
+        out.push((name, open + 1..close));
+        at = close + 1;
+    }
+    Some(out)
+}
+
+/// Whether the text directly in the innermost of `open` is text a reader reads:
+/// not CSS, not a script, and not `dc:identifier`, which is the key of
+/// obfuscated fonts and is repeated in the NCX.
+fn text_may_change(open: &[&str]) -> bool {
+    !matches!(open.last(), Some(&("style" | "script" | "identifier")))
+}
+
+/// Whether the attribute `attr` holds text and nothing else. `cover`: its
+/// element is `name="cover"`, whose `content` is an item's id.
+fn attr_may_change(attr: &str, cover: bool) -> bool {
+    match attr {
+        "content" => !cover,
+        "title" | "alt" | "summary" | "abbr" => true,
+        _ => local_name(attr) == "file-as",
+    }
+}
+
+/// Adds the edits that put `text[range]` in NFC, one for each sequence that
+/// changes. `None` if there is one and it may not be changed here, or if it
+/// holds a character whose NFC is another single character (U+2329, a CJK
+/// compatibility ideograph): equivalent, but a reader can see the difference.
+fn nfc_edits(
+    text: &str,
+    range: Range<usize>,
+    may_change: bool,
+    out: &mut Vec<MetaEdit>,
+) -> Option<()> {
+    use unicode_normalization::char::canonical_combining_class;
+    use unicode_normalization::{IsNormalized, is_nfc, is_nfc_quick};
+    let run = &text[range.clone()];
+    if is_nfc(run) {
+        return Some(());
+    }
+    if !may_change {
+        return None;
+    }
+    let is_singleton = |c: char| {
+        let mut nfc = std::iter::once(c).nfc();
+        nfc.next() != Some(c) && nfc.next().is_none()
+    };
+    // A character that is a starter and never composes with what is before it
+    // begins a sequence that normalizes on its own (UAX #15, section 9).
+    let begins = |c: char| {
+        canonical_combining_class(c) == 0 && is_nfc_quick(std::iter::once(c)) == IsNormalized::Yes
+    };
+    let mut starts: Vec<usize> = run
+        .char_indices()
+        .filter(|(i, c)| *i == 0 || begins(*c))
+        .map(|(i, _)| i)
+        .collect();
+    starts.push(run.len());
+    for w in starts.windows(2) {
+        let sequence = &run[w[0]..w[1]];
+        if is_nfc(sequence) {
+            continue;
+        }
+        if sequence.chars().any(is_singleton) {
+            return None;
+        }
+        out.push(MetaEdit {
+            range: range.start + w[0]..range.start + w[1],
+            replacement: sequence.nfc().collect(),
+        });
+    }
+    Some(())
 }
 
 /// The span of the `name` value to lowercase in `text`: the one `<meta>`
@@ -15162,6 +15602,311 @@ mod tests {
         }
     }
 
+    // ---- fix.link_target ---------------------------------------------
+
+    /// The text of `file` after the one proposal of `fix` is applied, or `None`
+    /// if there is none. The book must carry `id` before, and must not after.
+    fn after_one(mut ws: Workspace, fix: &str, id: &str, file: &str, tier: Tier) -> Option<String> {
+        // The fixture book has no NCX, which is an `RSC-005` of its own.
+        let is_it = |m: &epubveri::report::Message| {
+            m.id == id && m.rule != Some("opf.spine.missing_toc_epub2")
+        };
+        let report = ws.detect().unwrap();
+        assert!(
+            report.messages.iter().any(is_it),
+            "the fixture must carry {id}"
+        );
+        let mut fixes: Vec<_> = plan(&report, &ws, crate::Goal::Valid)
+            .into_iter()
+            .filter(|f| f.fix_id == fix)
+            .collect();
+        assert!(fixes.len() <= 1);
+        let f = fixes.pop()?;
+        assert_eq!(f.tier, tier);
+        f.apply(&mut ws);
+        let left: Vec<_> = ws
+            .detect()
+            .unwrap()
+            .messages
+            .into_iter()
+            .filter(is_it)
+            .map(|m| (m.rule, m.element_path, m.params))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        ws.get_text(file)
+    }
+
+    fn target_dropped(ws: Workspace, file: &str) -> Option<String> {
+        after_one(ws, "fix.link_target", "RSC-005", file, Tier::ConfirmNeeded)
+    }
+
+    /// EPUB 2: the attribute goes from every element that has it, with the
+    /// space before it, and nothing else moves.
+    #[test]
+    fn a_link_target_is_dropped_in_epub2() {
+        let head = r#"<base href="c.xhtml" target="_top"/>"#;
+        let body = r#"<body><p><a href="https://example.org/" target="_blank" title="t">x</a> <a
+ target='w' id="q">y</a></p></body>"#;
+        let ws = br_book(
+            b"a:link { color: red } .target { margin: 0 }",
+            head,
+            body,
+            &[],
+        );
+        let before = ws.get_text("c.xhtml").unwrap();
+        let want = before
+            .replace(r#" target="_top""#, "")
+            .replace(r#" target="_blank""#, "")
+            .replace("\n target='w'", "");
+        assert_eq!(target_dropped(ws, "c.xhtml"), Some(want));
+        let map = r##"<body><p><img src="i.png" alt="i" usemap="#m"/></p><map id="m"><p><area href="c.xhtml" alt="a" shape="default" target="_self"/></p></map></body>"##;
+        let ws = br_book(b"", "", map, &[]);
+        let fixes = link_target(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1, "an <area> has one too");
+    }
+
+    /// EPUB 3: only the `<a>` with no `href`, which does nothing. A valid
+    /// `target` beside it stays, and so does an invalid value.
+    #[test]
+    fn a_link_target_is_dropped_in_epub3_only_without_an_href() {
+        let body =
+            r#"<p><a href="c.html" target="_blank">x</a><a target="_blank" id="q">y</a></p>"#;
+        let ws = list_book("3.0", "", body, None);
+        let before = ws.get_text("c.html").unwrap();
+        assert_eq!(
+            target_dropped(ws, "c.html"),
+            Some(before.replace(r#"<a target="_blank""#, "<a"))
+        );
+        let bad = r#"<p><a href="c.html" target="_new">x</a></p>"#;
+        assert_eq!(
+            target_dropped(list_book("3.0", "", bad, None), "c.html"),
+            None
+        );
+    }
+
+    /// A stylesheet or a `<style>` that reads the attribute declines.
+    #[test]
+    fn a_link_target_the_css_reads_is_kept() {
+        let body = r#"<body><p><a href="c.xhtml" target="_blank">x</a></p></body>"#;
+        for css in [
+            "a[target] { color: red }",
+            "p a:not([ TARGET = '_blank' ]) { color: red }",
+            r"a[t\61 rget] { color: red }",
+            "a::after { content: attr(target) }",
+        ] {
+            assert_eq!(
+                target_dropped(br_book(css.as_bytes(), "", body, &[]), "c.xhtml"),
+                None,
+                "{css}"
+            );
+            let head = format!(r#"<style type="text/css">{css}</style>"#);
+            assert_eq!(
+                target_dropped(br_book(b"", &head, body, &[]), "c.xhtml"),
+                None,
+                "inline {css}"
+            );
+        }
+        let head = r#"<style type="text/css">a[href] { color: red }</style>"#;
+        assert!(target_dropped(br_book(b"", head, body, &[]), "c.xhtml").is_some());
+    }
+
+    /// Another fix wraps the link in a `<div>` first; the attribute still goes.
+    #[test]
+    fn a_link_target_is_found_after_an_earlier_fix_moved_the_link() {
+        let body = r#"<body><a href="c.xhtml" target="_blank">x</a></body>"#;
+        let mut ws = br_book(b"", "", body, &[]);
+        let report = ws.detect().unwrap();
+        let fixes = plan(&report, &ws, crate::Goal::Valid);
+        let ids: Vec<_> = fixes.iter().map(|f| f.fix_id).collect();
+        assert_eq!(ids, ["fix.bare_text_in_body", "fix.link_target"]);
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        let text = ws.get_text("c.xhtml").unwrap();
+        assert!(
+            text.contains(r#"<div><a href="c.xhtml">x</a></div>"#),
+            "{text}"
+        );
+    }
+
+    // ---- fix.text_nfc --------------------------------------------------
+
+    fn nfc_fixed(ws: Workspace, file: &str) -> Option<String> {
+        after_one(ws, "fix.text_nfc", "SPEC-009", file, Tier::AutoSafe)
+    }
+
+    /// Text, CDATA and the text attributes are converted; a character
+    /// reference, a comment and a processing instruction keep their bytes; and
+    /// a mark after a tag does not join the tag's `>`.
+    #[test]
+    fn decomposed_text_is_composed() {
+        let before = "<body><!-- u\u{308} --><?x u\u{308}?><p title=\"a>e\u{301}\">Hu\u{308}r \
+                      e&#x301; ax\u{301}\u{323} \u{1100}\u{1161}</p><p>\u{338}b</p>\
+                      <p><![CDATA[c\u{327}]]><img src=\"s.png\" alt='s\u{327}'/></p></body>";
+        let want = "<body><!-- u\u{308} --><?x u\u{308}?><p title=\"a>\u{e9}\">H\u{fc}r \
+                    e&#x301; ax\u{323}\u{301} \u{ac00}</p><p>\u{338}b</p>\
+                    <p><![CDATA[\u{e7}]]><img src=\"s.png\" alt='\u{15f}'/></p></body>";
+        let ws = br_book(b"p { margin: 0 }", "", before, &[]);
+        let whole = ws.get_text("c.xhtml").unwrap();
+        let mut fixes = text_nfc(&ws.detect().unwrap(), &ws);
+        let note = &fixes[0].preview[0].note;
+        assert!(
+            note.starts_with("6×: U+0065 U+0301 → U+00E9, U+0075 U+0308 → U+00FC, "),
+            "{note}"
+        );
+        assert!(note.ends_with(", 2 more"), "{note}");
+        fixes.clear();
+        assert_eq!(nfc_fixed(ws, "c.xhtml"), Some(whole.replace(before, want)));
+    }
+
+    /// What is not read cannot decline the file or be changed: a comment, a
+    /// processing instruction and a DOCTYPE that hold markup. And text after a
+    /// `<script>` is the paragraph's, whichever way the script is closed.
+    #[test]
+    fn markup_that_is_not_markup_does_not_stop_composing() {
+        for x in [
+            "<!-- <p id=\"u\u{308}\"> ' -->",
+            "<?x id=\"u\u{308}\"?>",
+            "<p><script type=\"text/javascript\"></script>u\u{308}</p>",
+            "<p><script type=\"text/javascript\" src=\"s.js\"/>u\u{308}</p>",
+            // Marks in the wrong order, neither of which composes with `x`.
+            "<p>x\u{301}\u{316}</p>",
+        ] {
+            let body = format!("<body><p>c\u{327}</p>{x}</body>");
+            let mut ws = br_book(b"", "", &body, &[]);
+            let before = ws.get_text("c.xhtml").unwrap();
+            let mut fixes = text_nfc(&ws.detect().unwrap(), &ws);
+            assert_eq!(fixes.len(), 1, "{x}");
+            fixes.remove(0).apply(&mut ws);
+            let want = before
+                .replace("c\u{327}", "\u{e7}")
+                .replace(">u\u{308}", ">\u{fc}")
+                .replace("x\u{301}\u{316}", "x\u{316}\u{301}");
+            assert_eq!(ws.get_text("c.xhtml").unwrap(), want, "{x}");
+        }
+        let text = "<!DOCTYPE p [<!ENTITY u \"<b id='u\u{308}'/>\">]><p>u\u{308}</p>";
+        let edits = plan_nfc(text, false, &[]).unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            apply_edits(text, edits),
+            text.replace("<p>u\u{308}", "<p>\u{fc}")
+        );
+    }
+
+    /// A file that does not decode losslessly is not rewritten.
+    #[test]
+    fn a_file_with_undecodable_bytes_is_not_composed() {
+        let mut ws = br_book(b"", "", "<body><p>u\u{308}</p><p>@</p></body>", &[]);
+        let report = ws.detect().unwrap();
+        assert_eq!(text_nfc(&report, &ws).len(), 1);
+        let bytes = ws.get_text("c.xhtml").unwrap().into_bytes();
+        let bad = bytes.iter().map(|b| if *b == b'@' { 0xff } else { *b });
+        ws.set_bytes("c.xhtml", bad.collect());
+        assert_eq!(text_nfc(&report, &ws).len(), 0);
+    }
+
+    /// Nor does a link in one lose its `target`.
+    #[test]
+    fn a_link_target_in_a_file_with_undecodable_bytes_is_kept() {
+        let body = r#"<body><p>@<a href="c.xhtml" target="_blank">x</a></p></body>"#;
+        let mut ws = br_book(b"", "", body, &[]);
+        assert_eq!(link_target(&ws.detect().unwrap(), &ws).len(), 1);
+        let bytes = ws.get_text("c.xhtml").unwrap().into_bytes();
+        let bad = bytes.iter().map(|b| if *b == b'@' { 0xff } else { *b });
+        ws.set_bytes("c.xhtml", bad.collect());
+        assert_eq!(link_target(&ws.detect().unwrap(), &ws).len(), 0);
+    }
+
+    /// The package document: a name and the form it is filed under.
+    #[test]
+    fn decomposed_metadata_is_composed() {
+        let mut ws = ncx_book_opf(
+            "</metadata>",
+            "<dc:creator xmlns:o=\"http://www.idpf.org/2007/opf\" o:file-as=\"Hu\u{308}r\">Hu\u{308}r</dc:creator><meta name=\"x\" content=\"c\u{327}\"/></metadata>",
+        );
+        // CSS styles no package document.
+        ws.set_bytes("s.css", b"[content] { color: red }".to_vec());
+        let before = ws.get_text("content.opf").unwrap();
+        let want = before
+            .replace("u\u{308}", "\u{fc}")
+            .replace("c\u{327}", "\u{e7}");
+        assert_eq!(nfc_fixed(ws, "content.opf"), Some(want));
+    }
+
+    /// One sequence where text may not be changed, or one character NFC would
+    /// replace by another, declines the whole file.
+    #[test]
+    fn a_file_is_not_composed_where_a_name_would_change() {
+        let body = |x: &str| br_book(b"", "", &format!("<body><p>u\u{308}</p>{x}</body>"), &[]);
+        assert!(nfc_fixed(body("<p>a</p>"), "c.xhtml").is_some());
+        for x in [
+            "<p><a href=\"u\u{308}.xhtml\">a</a></p>",
+            "<p id=\"u\u{308}\">a</p>",
+            "<p class=\"u\u{308}\">a</p>",
+            "<p>\u{2329}a\u{232a}</p>",
+            "<p>\u{f900}</p>",
+            "<p>\u{212b}</p>",
+            "<p title=\"\u{2329}\">a</p>",
+        ] {
+            assert_eq!(nfc_fixed(body(x), "c.xhtml"), None, "{x}");
+        }
+        for head in [
+            "<style type=\"text/css\">p:before { content: \"u\u{308}\" }</style>",
+            "<script type=\"text/javascript\">var a = \"u\u{308}\";</script>",
+        ] {
+            let ws = br_book(b"", head, "<body><p>u\u{308}</p></body>", &[]);
+            assert_eq!(nfc_fixed(ws, "c.xhtml"), None, "{head}");
+        }
+        for (from, to) in [
+            ("<metadata ", "<metadata id=\"u\u{308}\" "),
+            (
+                "</metadata>",
+                "<dc:identifier>u\u{308}</dc:identifier></metadata>",
+            ),
+            (
+                "</metadata>",
+                "<meta name=\"cover\" content=\"u\u{308}\"/></metadata>",
+            ),
+            (
+                "<manifest>",
+                "<manifest><item id=\"i\" href=\"u\u{308}.css\" media-type=\"text/css\"/>",
+            ),
+        ] {
+            assert_eq!(
+                nfc_fixed(ncx_book_opf(from, to), "content.opf"),
+                None,
+                "{to}"
+            );
+        }
+    }
+
+    /// CSS that selects on a converted attribute declines; on another, not.
+    #[test]
+    fn a_text_attribute_the_css_reads_is_not_composed() {
+        let body = "<body><p title=\"u\u{308}\">a</p></body>";
+        for (css, kept) in [
+            ("p[title=\"u\u{308}\"] { color: red }", true),
+            ("p[class] { color: red }", false),
+        ] {
+            let ws = br_book(css.as_bytes(), "", body, &[]);
+            assert_eq!(nfc_fixed(ws, "c.xhtml").is_none(), kept, "{css}");
+            let head = format!(
+                "<style type=\"text/css\">{}</style>",
+                css.replace('\u{308}', "")
+            );
+            let ws = br_book(b"", &head, body, &[]);
+            assert_eq!(nfc_fixed(ws, "c.xhtml").is_none(), kept, "inline {css}");
+        }
+        // A selector on `title` is no reason to leave the text.
+        let ws = br_book(
+            b"p[title] { color: red }",
+            "",
+            "<body><p>u\u{308}</p></body>",
+            &[],
+        );
+        assert!(nfc_fixed(ws, "c.xhtml").is_some());
+    }
+
     // ---- fix.spine_toc -----------------------------------------------
 
     /// `ncx_book`'s OPF with `from` replaced by `to`.
@@ -18025,7 +18770,7 @@ mod tests {
             before.replace(r#"<br clear="left"/>"#, "<br/>")
         );
         let p = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p clear="all">x</p></body></html>"#;
-        assert!(br_clears(p).unwrap().is_empty());
+        assert!(attrs_on(p, &["br"], "clear").unwrap().is_empty());
     }
 
     /// A fix applied first moves the `<br>` (here: wrapped in a `<div>`, as
