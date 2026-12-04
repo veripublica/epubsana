@@ -27,6 +27,18 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
 epubveri reports these findings since 0.54.0, which epubsana took in 0.48.0.
 
+### Fixed
+
+- A fix that edited a chapter, or another markup file, holding a byte that is
+  not UTF-8 replaced that byte with U+FFFD: `café` with its `é` in Latin-1 came
+  back as `caf�`. The `RSC-028` error about the byte went away with it, so
+  the report looked better. It happened in a file that declares UTF-8 and is
+  not, and in one that declares another encoding when you declined the
+  conversion to UTF-8 and approved another fix. Each such byte is now written
+  back as it was, and `RSC-028` stays. A title or an identifier that holds such
+  a byte is not copied. Affected: 0.1.0 to 0.48.0. If you repaired a book that
+  had an `RSC-028` error, look for `�` in it, and repair the original again.
+
 ## [0.48.0] - 2026-12-04
 
 ### Fixed

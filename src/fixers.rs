@@ -144,6 +144,11 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(mimetype_packaging(report, ws));
     fixes.extend(mimetype_content(report, ws));
     fixes.extend(empty_directories(report, ws));
+    for f in &mut fixes {
+        for c in &mut f.preview {
+            c.note = crate::workspace::displayed(&c.note);
+        }
+    }
     // Future fixers append here, in a sensible confirm order — and in
     // `handled_rules()` below.
     debug_assert!(
@@ -1861,6 +1866,9 @@ fn compute_dtb_uid_edit(ws: &Workspace, file: &str) -> Option<(MetaEdit, String,
     if trim_xml(&old) == uid {
         return None; // already correct
     }
+    if crate::workspace::has_stray_bytes(&uid) {
+        return None; // readable only in the file it is in
+    }
     let new_element = set_content_attr(&text[range.clone()], &uid)?;
     Some((
         MetaEdit {
@@ -3258,9 +3266,6 @@ fn link_target(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
 
     let mut docs: Vec<(String, BTreeSet<usize>, usize)> = Vec::new();
     for (doc, reported) in by_doc {
-        if !is_utf8(ws, &doc) {
-            continue;
-        }
         let Some(text) = ws.get_text(&doc) else {
             continue;
         };
@@ -3339,12 +3344,6 @@ fn link_target(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     }]
 }
 
-/// Whether every byte of a markup file is UTF-8. [`Workspace::get_text`] reads
-/// any other byte as U+FFFD, and writing that back would lose it.
-fn is_utf8(ws: &Workspace, name: &str) -> bool {
-    ws.raw(name).is_some_and(|b| std::str::from_utf8(b).is_ok())
-}
-
 /// The CSS text of every `<style>` in a markup document; none if it does not
 /// parse.
 fn inline_styles(text: &str) -> Vec<String> {
@@ -3411,7 +3410,8 @@ fn text_nfc(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     let mut fixes = Vec::new();
     for (file, rule) in found {
         let package = rule == PACKAGE_NOT_NFC;
-        if !is_utf8(ws, file) {
+        // In a Latin-1 file the bytes of `u` and U+0308 are three letters.
+        if ws.raw(file).is_none_or(|b| std::str::from_utf8(b).is_err()) {
             continue;
         }
         let Some(text) = ws.get_text(file) else {
@@ -8863,6 +8863,9 @@ fn plan_package_identifier(opf: &str, ws: &Workspace) -> Option<IdentifierPlan> 
 
     let value = text_of(target);
     let ncx = ncx_uid_syncs(ws, &value);
+    if !ncx.is_empty() && crate::workspace::has_stray_bytes(&value) {
+        return None; // readable only in the file it is in
+    }
     Some(IdentifierPlan {
         uid,
         value,
@@ -13179,20 +13182,22 @@ const TITLE_RATIONALE_SOURCES: &str = "{what} The text is taken from the book it
 
 /// The text for a document's title, and where it came from: the book's TOC label
 /// for `doc`, else the document's first heading, else the book's own title.
-/// `None` when the book has none of the three — the caller declines.
+/// `None` when the book has none of the three, or when the text holds a byte that
+/// is not UTF-8 and so cannot be read — the caller declines.
 fn title_source(
     labels: &BTreeMap<String, String>,
     book: Option<&str>,
     doc: &str,
     text: &str,
 ) -> Option<(String, &'static str)> {
-    if let Some(label) = labels.get(doc) {
-        return Some((label.clone(), "the book's table of contents"));
-    }
-    if let Some(h) = first_heading_text(text) {
-        return Some((h, "the document's first heading"));
-    }
-    book.map(|t| (t.to_string(), "the book's title"))
+    let found = if let Some(label) = labels.get(doc) {
+        (label.clone(), "the book's table of contents")
+    } else if let Some(h) = first_heading_text(text) {
+        (h, "the document's first heading")
+    } else {
+        (book?.to_string(), "the book's title")
+    };
+    (!crate::workspace::has_stray_bytes(&found.0)).then_some(found)
 }
 
 /// The book's title: the first non-empty `<dc:title>` in the package metadata
@@ -15805,16 +15810,106 @@ mod tests {
         assert_eq!(text_nfc(&report, &ws).len(), 0);
     }
 
-    /// Nor does a link in one lose its `target`.
+    /// A chapter with a byte that is not UTF-8 is repaired around it: before
+    /// 0.49.0 every fix that edited the file wrote U+FFFD over the byte.
+    /// The finding about the byte stays.
     #[test]
-    fn a_link_target_in_a_file_with_undecodable_bytes_is_kept() {
-        let body = r#"<body><p>@<a href="c.xhtml" target="_blank">x</a></p></body>"#;
-        let mut ws = br_book(b"", "", body, &[]);
-        assert_eq!(link_target(&ws.detect().unwrap(), &ws).len(), 1);
-        let bytes = ws.get_text("c.xhtml").unwrap().into_bytes();
-        let bad = bytes.iter().map(|b| if *b == b'@' { 0xff } else { *b });
-        ws.set_bytes("c.xhtml", bad.collect());
-        assert_eq!(link_target(&ws.detect().unwrap(), &ws).len(), 0);
+    fn a_fix_keeps_the_bytes_that_are_not_utf8() {
+        for (decl, transcode) in [("utf-8", false), ("iso-8859-1", true)] {
+            let body = r#"<body><p>caf@ <a href="c.xhtml" target="_blank">x</a><br clear="all"/>&alpha;</p></body>"#;
+            let mut ws = br_book(b"", "", body, &[]);
+            let byte = |t: String| -> Vec<u8> {
+                t.bytes()
+                    .map(|b| if b == b'@' { 0xe9 } else { b })
+                    .collect()
+            };
+            let before = ws
+                .get_text("c.xhtml")
+                .unwrap()
+                .replace(r#"encoding="utf-8""#, &format!(r#"encoding="{decl}""#));
+            ws.set_bytes("c.xhtml", byte(before.clone()));
+            let fixes = plan(&ws.detect().unwrap(), &ws, crate::Goal::Valid);
+            assert_eq!(
+                fixes.iter().any(|f| f.fix_id == "fix.charset_transcode"),
+                transcode
+            );
+            // The transcoding is declined, everything else approved.
+            for f in fixes {
+                if f.fix_id != "fix.charset_transcode" {
+                    f.apply(&mut ws);
+                }
+            }
+            let want = before
+                .replace(r#" target="_blank""#, "")
+                .replace(r#" clear="all""#, "");
+            let got = ws.raw("c.xhtml").unwrap();
+            assert_eq!(got, byte(want), "{}", String::from_utf8_lossy(got));
+            assert!(
+                ws.detect()
+                    .unwrap()
+                    .messages
+                    .iter()
+                    .any(|m| m.id == "RSC-028")
+            );
+        }
+    }
+
+    /// A heading that cannot be read is not copied into the `<title>`, and a
+    /// preview never shows the private use character that stands for a byte.
+    #[test]
+    fn text_with_a_byte_that_is_not_utf8_is_not_copied() {
+        let byte = |ws: &mut Workspace, file: &str| {
+            let t = ws.get_text(file).unwrap();
+            assert!(t.contains('@'));
+            let b = t.bytes().map(|b| if b == b'@' { 0xe9 } else { b });
+            ws.set_bytes(file, b.collect());
+        };
+        let planned = |ws: &Workspace, id: &str| -> Vec<ProposedFix> {
+            plan(&ws.detect().unwrap(), ws, crate::Goal::Valid)
+                .into_iter()
+                .filter(|f| f.fix_id == id)
+                .collect()
+        };
+
+        // An EPUB 3 book with no table of contents, so the heading is the source.
+        let mut ws = br_book(b"", "", "<body><h1>caf@</h1></body>", &[]);
+        for (file, from, to) in [
+            ("content.opf", r#"version="2.0""#, r#"version="3.0""#),
+            ("c.xhtml", "<title>t<", "<title><"),
+        ] {
+            let text = ws.get_text(file).unwrap();
+            assert!(text.contains(from));
+            ws.set_text(file, text.replace(from, to));
+        }
+        assert_eq!(planned(&ws, "fix.empty_title").len(), 1);
+        byte(&mut ws, "c.xhtml");
+        assert_eq!(planned(&ws, "fix.empty_title").len(), 0);
+
+        // The package's identifier, which the NCX repeats.
+        let opf =
+            String::from_utf8(ncx_book(NCX_ROOT).raw("content.opf").unwrap().to_vec()).unwrap();
+        assert!(opf.contains(r#"<dc:identifier id="id">x<"#), "{opf}");
+        for (to, fix) in [
+            (r#"<dc:identifier id="id">x@<"#, "fix.ncx_dtb_uid"),
+            ("<dc:identifier>x@<", "fix.package_identifier"),
+        ] {
+            let mut ws = ncx_book_opf(r#"<dc:identifier id="id">x<"#, to);
+            assert_eq!(planned(&ws, fix).len(), 1, "{fix}");
+            byte(&mut ws, "content.opf");
+            assert_eq!(planned(&ws, fix).len(), 0, "{fix}");
+        }
+
+        // The other way round the byte is only shown, as U+FFFD.
+        let mut ws = ncx_book(NCX_ROOT);
+        let ncx = ws.get_text("toc.ncx").unwrap();
+        ws.set_text("toc.ncx", ncx.replace(r#"content="x""#, r#"content="y@""#));
+        byte(&mut ws, "toc.ncx");
+        let fixes = planned(&ws, "fix.ncx_dtb_uid");
+        assert!(
+            fixes[0].preview[0].note.contains("\"y\u{fffd}\""),
+            "{}",
+            fixes[0].preview[0].note
+        );
     }
 
     /// The package document: a name and the form it is filed under.

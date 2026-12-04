@@ -111,6 +111,76 @@ pub(crate) fn is_stylesheet(name: &str) -> bool {
     b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".css")
 }
 
+/// The character [`Workspace::get_text`] reads for a byte `b` that is not UTF-8:
+/// `U+10F000 + b`, in a private use area. [`Workspace::set_text`] writes it back
+/// as `b`. U+FFFD would not do: which byte it stood for is lost.
+const STRAY_BYTE: u32 = 0x10F000;
+
+/// The byte `c` stands for, if it is a [`STRAY_BYTE`] character.
+fn stray_byte(c: char) -> Option<u8> {
+    (c as u32)
+        .checked_sub(STRAY_BYTE)
+        .and_then(|b| u8::try_from(b).ok())
+}
+
+/// Whether `text` holds a character standing for a byte that is not UTF-8. Such
+/// text means something only in the file it was read from.
+pub(crate) fn has_stray_bytes(text: &str) -> bool {
+    text.chars().any(|c| stray_byte(c).is_some())
+}
+
+/// `text` as a person may be shown it: U+FFFD for each byte that is not UTF-8.
+pub(crate) fn displayed(text: &str) -> String {
+    text.chars()
+        .map(|c| stray_byte(c).map_or(c, |_| char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+/// UTF-8 text as it is; each byte that is not UTF-8 as its [`STRAY_BYTE`]
+/// character. In a file with such a byte, a real character of that range is
+/// read as its four bytes, so that [`encode_stray`] gives back the file.
+fn decode_stray(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let stray = |b: &u8| char::from_u32(STRAY_BYTE + u32::from(*b)).expect("below U+110000");
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if stray_byte(c).is_some() {
+                out.extend(c.encode_utf8(&mut [0; 4]).as_bytes().iter().map(stray));
+            } else {
+                out.push(c);
+            }
+        }
+        out.extend(chunk.invalid().iter().map(stray));
+    }
+    out
+}
+
+/// The bytes of `text`, an edit of what [`decode_stray`] read from `old`.
+///
+/// The file's encoding is not known to be UTF-8, so in markup a non-ASCII
+/// character the edit brought in is written as a character reference, which
+/// reads the same in every encoding. The file's own characters are written as
+/// they were.
+fn encode_stray(text: &str, old: &[u8]) -> Vec<u8> {
+    let old = decode_stray(old);
+    let own: std::collections::HashSet<char> = old.chars().collect();
+    let markup = old.trim_start().starts_with('<');
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        if let Some(b) = stray_byte(c) {
+            out.push(b);
+        } else if c.is_ascii() || own.contains(&c) || !markup {
+            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            out.extend_from_slice(format!("&#x{:X};", c as u32).as_bytes());
+        }
+    }
+    out
+}
+
 /// A mutable EPUB container: entry names in original order + their bytes.
 pub struct Workspace {
     /// The bytes we were loaded from. Kept so untouched entries can be copied
@@ -301,28 +371,34 @@ impl Workspace {
         self.directories.iter()
     }
 
-    /// A container entry as text, or `None` if absent.
-    ///
     /// An entry's current bytes, undecoded, or `None` if absent. For the
     /// fixers that read an encoding declaration, where [`Workspace::get_text`]
-    /// would already have decoded (or lossily replaced) the bytes in question.
+    /// would already have decoded the bytes in question.
     pub(crate) fn raw(&self, name: &str) -> Option<&[u8]> {
         self.entries.get(name).map(Vec::as_slice)
     }
 
+    /// A container entry as text, or `None` if absent.
+    ///
+    /// Anything but a stylesheet is read as UTF-8. A byte that is not UTF-8 is
+    /// read as the private use character U+10F000 + the byte, and
+    /// [`Workspace::set_text`] writes that character back as the byte.
+    ///
     /// A stylesheet (a `.css` name, ASCII case-insensitive) is decoded as CSS
     /// Syntax 3 says and as epubveri decodes it (`styloria::decode_stylesheet`
     /// with no protocol or referring-document label: a BOM, then a byte-exact
     /// `@charset`, then UTF-8), without its BOM, so a span from parsing it is
-    /// a span in the text epubveri parsed. Everything else, a stylesheet in an
-    /// encoding styloria does not decode, and one labelled with the
-    /// `replacement` encoding is UTF-8 (lossy): styloria decodes `replacement`
+    /// a span in the text epubveri parsed. A stylesheet in an encoding styloria
+    /// does not decode, and one labelled with the `replacement` encoding, is
+    /// UTF-8 (lossy): styloria decodes `replacement`
     /// to one U+FFFD as the Encoding Standard says, but epubcheck reads such a
     /// sheet as UTF-8, and so does epubveri.
     pub fn get_text(&self, name: &str) -> Option<String> {
         let bytes = self.entries.get(name)?;
-        if is_stylesheet(name)
-            && let Ok(d) = styloria::decode_stylesheet(bytes, None, None)
+        if !is_stylesheet(name) {
+            return Some(decode_stray(bytes));
+        }
+        if let Ok(d) = styloria::decode_stylesheet(bytes, None, None)
             && d.encoding.name() != "replacement"
         {
             return Some(d.text.into_owned());
@@ -331,8 +407,9 @@ impl Workspace {
     }
 
     /// Whether [`Workspace::set_text`] can write this entry back without
-    /// damage: always for an absent entry or one that is not a stylesheet; for
-    /// a stylesheet, only when every byte decoded. A fixer that edits a
+    /// damage: always for an absent entry or one that is not a stylesheet (a
+    /// byte that is not UTF-8 keeps its value); for a stylesheet, only when
+    /// every byte decoded. A fixer that edits a
     /// stylesheet declines when this is false: writing it back would turn the
     /// bytes that did not decode into U+FFFD.
     pub fn text_round_trips(&self, name: &str) -> bool {
@@ -350,6 +427,10 @@ impl Workspace {
     /// it had one, so every byte the edit did not touch is unchanged. A new
     /// one is UTF-8 without a BOM.
     ///
+    /// Any other entry is written as UTF-8, and a byte of it that was not UTF-8
+    /// is written back as that byte. In such a markup file a new non-ASCII
+    /// character is written as a character reference.
+    ///
     /// # Panics
     ///
     /// If `name` is a stylesheet that does not round-trip
@@ -366,6 +447,7 @@ impl Workspace {
                 styloria::encode_stylesheet(&text, d.encoding, d.had_bom)
                     .unwrap_or_else(|e| panic!("{name} cannot be re-encoded: {e:?}"))
             }
+            Some(old) if std::str::from_utf8(old).is_err() => encode_stray(&text, old),
             _ => text.into_bytes(),
         };
         self.set_bytes(name, bytes);
@@ -685,6 +767,43 @@ mod tests {
         let mut ws = with_entries(&[("s.css", b"p { content: \"\xff\" }")]);
         assert!(!ws.text_round_trips("s.css"));
         ws.set_text("s.css", "p {}".to_string());
+    }
+
+    /// Every byte of a file that is not UTF-8 comes back as it was, also next to
+    /// an edit, and also where the file really holds a character of the range
+    /// that stands for such bytes.
+    #[test]
+    fn a_byte_that_is_not_utf8_is_written_back() {
+        let mut file = b"<p>caf\xe9 \xc3\xa9 \xef\xbf\xbd \xf4\x8f\x83\xa9 ".to_vec();
+        file.extend(0x80..=0xff);
+        file.extend_from_slice(b"</p>");
+        let mut ws = with_entries(&[("a.xhtml", &file)]);
+        let text = ws.get_text("a.xhtml").unwrap();
+        assert!(has_stray_bytes(&text));
+        assert!(text.contains("\u{e9} \u{fffd} "), "UTF-8 is read as UTF-8");
+        assert_eq!(displayed(&text).chars().nth(6), Some('\u{fffd}'));
+        ws.set_text("a.xhtml", text.clone());
+        assert_eq!(ws.entries["a.xhtml"], file);
+        // A new character is a reference; one the file has is written as it was.
+        ws.set_text("a.xhtml", text.replace("<p>", "<p>\u{3b1}\u{e9}"));
+        let want = [b"<p>&#x3B1;\xc3\xa9", &file[3..]].concat();
+        assert_eq!(ws.entries["a.xhtml"], want);
+    }
+
+    /// A UTF-8 file is never touched by this, whatever it holds, and what is not
+    /// markup has no character references.
+    #[test]
+    fn stray_bytes_are_read_only_where_there_are_some() {
+        let mut ws = with_entries(&[
+            ("a.xhtml", "<p>\u{10f0e9}</p>".as_bytes()),
+            ("a.txt", b"a\xff"),
+        ]);
+        let text = ws.get_text("a.xhtml").unwrap();
+        ws.set_text("a.xhtml", text.replace("<p>", "<p>\u{3b1}"));
+        assert_eq!(ws.entries["a.xhtml"], "<p>\u{3b1}\u{10f0e9}</p>".as_bytes());
+        let text = ws.get_text("a.txt").unwrap();
+        ws.set_text("a.txt", text + "\u{3b1}");
+        assert_eq!(ws.entries["a.txt"], b"a\xff\xce\xb1");
     }
 
     /// Only stylesheets are decoded as CSS; a markup entry stays UTF-8 text,

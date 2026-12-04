@@ -93,6 +93,14 @@ grows one carefully-argued entry at a time.
 | `RSC-005` | `opf.content_document.schema_violation` (`attribute_not_allowed`, `target`, EPUB 2), `htm.attribute.not_for_element` (`target` on an `<a>` with no `href`) | ConfirmNeeded | `target` on a link, which names the window it opens in and which EPUB 2 does not have | [Delete the attribute; the link stays](#rsc-005--target-on-a-link) |
 | `SPEC-009` | `opf.content_document.not_nfc`, `opf.package.not_nfc`, `svg.not_nfc` | AutoSafe | EPUB 2 text where a letter and its mark are two characters instead of one | [Write each in its NFC form, in text only](#spec-009--epub-2-text-that-is-not-in-unicode-normalization-form-c) |
 
+**A note on files that are not UTF-8.** A fixer reads a markup file as UTF-8
+through `Workspace::get_text`. Each byte that is not UTF-8 is read as one private
+use character, and `set_text` writes it back as that byte, so an edit elsewhere in
+the file keeps it. A new non-ASCII character is written there as a character
+reference, since the file's encoding is not known to be UTF-8. Text with such a
+byte must not be copied into another file or another place (a title, an
+identifier): check `has_stray_bytes` and decline.
+
 **A note on structural fixers.** Fixers that must locate an element (rather than
 match a token) parse the document with `roxmltree` using `allow_dtd: true`, the
 same option epubveri uses. NCX files and many XHTML documents declare a
@@ -4746,8 +4754,7 @@ afterwards it opens it as it opens any other link.
 - **The CSS reads the attribute** (`a[target="_blank"]`, `attr(target)`). In any
   stylesheet of the book this declines the book; in a `<style>`, that document.
   So does a stylesheet that cannot be read losslessly.
-- **The document does not parse, or a byte of it is not UTF-8.** Writing it back
-  would lose that byte.
+- **The document does not parse.**
 - **An invalid value in EPUB 3** (`target="_new"`, kind
   `invalid_attribute_value`). Browsers open a window for it, so `_blank` and
   deleting are both possible, and neither is the only one.
@@ -4810,7 +4817,8 @@ not changed.
   exceptions, so the ångström sign U+212B, which looks like `Å`, declines too.
 - **The book's CSS reads a changed attribute** (`img[alt="…"]`). The package
   document is not styled, so this is not asked there.
-- The file does not parse, or a byte of it is not UTF-8.
+- The file does not parse, or a byte of it is not UTF-8: in a Latin-1 file the
+  bytes of `u` and U+0308 are three letters.
 
 **Not touched:** the NCX. epubveri does not report it there.
 
