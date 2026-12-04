@@ -234,9 +234,10 @@ about books unlike those. A zero means only that this library holds no such case
 | 2026-11-29, 0.46.0 → 0.46.1 | 562 | The update round's lock (epubveri 0.51.2, zip 9.9.0, zlib-rs 0.6.9, crc32fast 1.5.6, constant_time_eq 0.6.2). Every fix approved: findings, plan, outcomes and repaired bytes unchanged in every book, and in the 710 epub-test-books sets that load. |
 | 2026-11-29, 0.46.1 → 0.47.0 | 562 | Every fix approved: findings, plan, outcomes and repaired bytes unchanged in every book, and in the 710 epub-test-books sets that load; none of them has a `<wbr>`. On copies of the 587 EPUB 2 books of both sets with one `<wbr/>` written into each content document, the new `fix.wbr_epub2` is applied in 17,213 of the 17,252 documents that draw the finding, none reverted, and each repaired document is byte-identical to the original's repair but one, where the copy itself changed the file's encoding. |
 | 2026-12-04, 0.47.0 → 0.48.0 | 574 | Every fix approved, with epubveri 0.55.0: plan, outcomes and repaired bytes unchanged in every book. epubveri reports new errors in some (`target` on a link in EPUB 2, and text not in Unicode Normalization Form C), so 11 books no longer end valid. In the 908 of 914 epub-test-books sets (at `eae787a1`) that load, the plan changes in 3: one finding was false and is gone, and two manifest items with `href="?x"` are now reported under another rule and left alone. |
+| 2026-12-04, 0.48.0 → 0.49.0 | 574 | Every fix approved: 21 books change, 11 through the new `fix.link_target` and 10 through the new `fix.text_nfc`, none reverted, and 11 more books end valid. In the 908 of 914 epub-test-books sets (at `eae787a1`) that load, 6 change and all 6 end valid. On copies of the books with one byte that is not UTF-8 written into each of 23,774 chapters, 0.49.0 keeps the byte in all 2,505 chapters it edits; the code before the fix lost it in all 2,502 it edited. |
 
-Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.48.0,
-`cargo test --workspace` passes 630 tests. `examples/fuzz.rs` corrupts two defective
+Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.49.0,
+`cargo test --workspace` passes 644 tests. `examples/fuzz.rs` corrupts two defective
 seed books and runs each result through `repair()` with every fix approved, looking
 for panics.
 
