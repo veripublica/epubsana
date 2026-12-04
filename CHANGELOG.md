@@ -26,9 +26,22 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
 ### Changed
 
-- The fixers for `HTM-046`, `CSS-004`, `OPF-035` and `OPF-043` also accept the
-  `rule` keys a coming epubveri release gives those findings. Nothing changes
-  with the current one.
+- **epubveri 0.55.0** (was 0.51.1). It checks more of HTML, XHTML 1.1 and the
+  EPUB specifications, so a book that ended valid before may now end with errors
+  that were always in it. The two new ones most likely to be met in an EPUB 2
+  book are a `target` attribute on a link and text that is not in Unicode
+  Normalization Form C. epubsana does not repair either yet. On 574 real books
+  the proposed fixes, their outcomes and the repaired files are the same as with
+  0.47.0. See epubveri's
+  [changelog](https://github.com/veripublica/epubveri/blob/main/CHANGELOG.md).
+- Every proposal now names the `rule` of the finding it repairs. epubveri gave
+  the last findings without one a key, so in the JSON report `rule` is now set
+  for `NCX-001`, `CSS-001`, `CSS-004`, `HTM-046`, `OPF-035`, `OPF-043`,
+  `OPF-050`, `OPF-054`, `OPF-099`, `SPEC-006`, `PKG-005`, `PKG-006`, `PKG-014`
+  and `PKG-025`.
+- A manifest item whose `href` is only a query or a fragment (`href="?x"`) is no
+  longer dropped. epubveri now reports it as naming the package document, not as
+  a missing file.
 
 ## [0.47.0] - 2026-11-29
 

@@ -27,25 +27,25 @@ grows one carefully-argued entry at a time.
 | `RSC-016` | `htm.entity.missing_semicolon` | AutoSafe | A named entity reference lacks its closing `;` (`&nbsp`) | [Replace with the character, or close the reference](#rsc-016--entity-reference-missing-its-semicolon) |
 | `RSC-005` | `ncx.ids.invalid_ncname` | ConfirmNeeded | An NCX `id` isn't a valid XML NCName | [Sanitize it to a valid, unique NCName](#rsc-005--invalid-ncx-id-ncname) |
 | `RSC-005` | `opf.content_document.invalid_content_type_meta` | ConfirmNeeded | A legacy `<meta http-equiv="Content-Type">` has the wrong value | [Normalize to a single HTML5 `<meta charset="utf-8">`](#rsc-005--content-type-encoding-declaration) |
-| `NCX-001` | *(none)* | ConfirmNeeded | The NCX `dtb:uid` disagrees with the package identifier | [Set `dtb:uid` to the package's unique identifier](#ncx-001--ncx-dtbuid-mismatch) |
+| `NCX-001` | `ncx.uid.package_identifier_mismatch` | ConfirmNeeded | The NCX `dtb:uid` disagrees with the package identifier | [Set `dtb:uid` to the package's unique identifier](#ncx-001--ncx-dtbuid-mismatch) |
 | `RSC-005` | `opf.content_document.empty_title` | ConfirmNeeded | An XHTML `<title>` element is empty | [Fill it from the book's own TOC label, else its first heading, else the book's title](#rsc-005--empty-title) |
 | `RSC-005` | `opf.content_document.schema_violation` (`incomplete_content`, `params` = `["head", "title"]`) | ConfirmNeeded | An XHTML `<head>` has no `<title>` at all | [Add one, from the same three sources](#rsc-005--a-head-with-no-title) |
 | `RSC-020` | `opf.manifest_item.unencoded_space_in_href` | AutoSafe | A manifest `href` contains a raw space | [Percent-encode the space as `%20`](#rsc-020--unencoded-space-in-a-manifest-href) |
 | `RSC-020` | `opf.ncx.content_src_unencoded_space` | AutoSafe | An NCX `<content src>` contains a raw space | [Percent-encode the space as `%20`](#rsc-020--unencoded-space-in-an-ncx-content-src) |
 | `RSC-020` | `opf.content_document.malformed_relative_url` (a space) | AutoSafe | A link or image reference in a content document contains a raw space | [Percent-encode the space, where the validator then accepts the URL](#rsc-020--unencoded-space-in-a-content-documents-url) |
 | `RSC-020` | `opf.content_document.malformed_absolute_url` (an email address) | ConfirmNeeded | A link is `http://name%40domain` and its text is `name@domain` | [Point it at `mailto:name@domain`](#rsc-020--an-email-address-written-as-a-web-address) |
-| `CSS-001` | *(none)* | ConfirmNeeded | A stylesheet says `direction: ltr` in an EPUB 3 book where nothing can set another direction | [Delete the declaration](#css-001--direction-ltr-where-nothing-sets-another-direction) |
+| `CSS-001` | `css.property.direction_or_bidi` | ConfirmNeeded | A stylesheet says `direction: ltr` in an EPUB 3 book where nothing can set another direction | [Delete the declaration](#css-001--direction-ltr-where-nothing-sets-another-direction) |
 | `OPF-014` | `opf.content_document.property_used_undeclared` | AutoSafe | A content document uses a feature its manifest item doesn't declare | [Add the token to that item's `properties`](#opf-014--undeclared-content-property) |
-| `PKG-006` / `PKG-007` / `PKG-005` | *(none)* / `ocf.mimetype.not_stored_uncompressed` / *(none)* | AutoSafe | The `mimetype` entry is not first in the ZIP, is compressed, or its header carries an extra field | [Re-emit it first and stored, touching no content](#pkg-006--pkg-007--pkg-005--the-mimetype-entrys-packaging) |
+| `PKG-006` / `PKG-007` / `PKG-005` | `ocf.mimetype.not_first_entry` / `ocf.mimetype.not_stored_uncompressed` / `ocf.mimetype.extra_field` | AutoSafe | The `mimetype` entry is not first in the ZIP, is compressed, or its header carries an extra field | [Re-emit it first and stored, touching no content](#pkg-006--pkg-007--pkg-005--the-mimetype-entrys-packaging) |
 | `PKG-007` | `ocf.mimetype.wrong_content` | ConfirmNeeded | The `mimetype` entry names `application/epub+zip` with a BOM, surrounding whitespace or other letter case | [Write exactly `application/epub+zip`](#pkg-007--the-mimetype-entrys-content) |
-| `CSS-004` / `RSC-028` | *(none)* / `xml.encoding.declared_non_utf8`, `opf.encoding.declared_non_utf8` | AutoSafe | A stylesheet or XML file declares a legacy encoding, but every byte is ASCII | [Rewrite the label as `UTF-8`](#css-004--rsc-028--a-legacy-encoding-label) |
+| `CSS-004` / `RSC-028` | `css.charset.not_utf8_or_utf16`, `css.encoding.utf32` / `xml.encoding.declared_non_utf8`, `opf.encoding.declared_non_utf8` | AutoSafe | A stylesheet or XML file declares a legacy encoding, but every byte is ASCII | [Rewrite the label as `UTF-8`](#css-004--rsc-028--a-legacy-encoding-label) |
 | `CSS-004` / `RSC-028` | same | ConfirmNeeded | The same, with non-ASCII bytes in a single-byte encoding that are not UTF-8 | [Transcode the file to UTF-8](#css-004--rsc-028--a-legacy-encoding-label) |
 | `RSC-005` | `ncx.schema_violation`, `ocf.container.schema_violation` (`missing_attribute`, `version` on the root) | AutoSafe | The NCX's `<ncx>` or `container.xml`'s `<container>` has no `version` | [Add the one value the grammar allows](#rsc-005--a-missing-fixed-version-attribute) |
-| `RSC-005` / `OPF-049` / `OPF-050` | `opf.spine.missing_toc_epub2` / `opf.spine.toc_idref_not_in_manifest` / *(none)* | ConfirmNeeded | The spine's `toc` is missing, names no item, or names an item that is not an NCX, and the manifest has exactly one NCX | [Point `toc` at that NCX](#rsc-005--opf-049--opf-050--the-spines-toc) |
-| `OPF-099` / `SPEC-006` / `PKG-025` | *(none)* | AutoSafe | The manifest declares the package document itself, `mimetype`, or a file in `META-INF/` | [Drop the item](#opf-099--spec-006--pkg-025--a-manifest-item-for-a-file-that-is-not-a-publication-resource) |
+| `RSC-005` / `OPF-049` / `OPF-050` | `opf.spine.missing_toc_epub2` / `opf.spine.toc_idref_not_in_manifest` / `opf.spine.toc_media_type_not_ncx` | ConfirmNeeded | The spine's `toc` is missing, names no item, or names an item that is not an NCX, and the manifest has exactly one NCX | [Point `toc` at that NCX](#rsc-005--opf-049--opf-050--the-spines-toc) |
+| `OPF-099` / `SPEC-006` / `PKG-025` | `opf.manifest_item.references_package` / `opf.manifest.mimetype_listed` / `ocf.meta_inf.publication_resource` | AutoSafe | The manifest declares the package document itself, `mimetype`, or a file in `META-INF/` | [Drop the item](#opf-099--spec-006--pkg-025--a-manifest-item-for-a-file-that-is-not-a-publication-resource) |
 | `RSC-005` | `opf.metadata.invalid_dcterms_modified` | AutoSafe | `dcterms:modified` ends in `+00:00` instead of `Z` | [Write `Z`](#rsc-005--dctermsmodified-written-with-0000) |
 | `OPF-092` | `opf.language.invalid_tag` | ConfirmNeeded | A language tag in the package document is a POSIX locale (`en_US`) | [Write the BCP 47 separator (`en-US`)](#opf-092--a-language-tag-written-as-a-posix-locale) |
-| `PKG-014` | *(none)* | AutoSafe | A ZIP directory entry has nothing inside it | [Leave the entry out of the archive](#pkg-014--an-empty-directory-entry) |
+| `PKG-014` | `ocf.container.empty_directory` | AutoSafe | A ZIP directory entry has nothing inside it | [Leave the entry out of the archive](#pkg-014--an-empty-directory-entry) |
 | `RSC-005` | `opf.content_document.schema_violation` (stray text / inline element / incomplete content, in `<body>` or `<blockquote>`) | ConfirmNeeded | EPUB 2 text or inline elements sit where the grammar requires block content | [Wrap each run in one `<div>`, leaving whitespace alone](#rsc-005--non-block-content-in-body-or-blockquote-epub-2) |
 | `RSC-001` | `opf.manifest_item.missing_resource` | ConfirmNeeded | A manifest `<item>` declares a resource the container doesn't hold | [Drop the item, and every reference that named it](#rsc-001--dangling-manifest-item) |
 | `OPF-049` | `opf.spine.itemref_idref_not_in_manifest` | ConfirmNeeded | A spine `<itemref>` names a manifest id that doesn't exist | [Drop the itemref](#opf-049--dangling-spine-itemref) |
@@ -53,7 +53,7 @@ grows one carefully-argued entry at a time.
 | `OPF-034` / `RSC-005` | `opf.spine.duplicate_itemref` | ConfirmNeeded | The spine lists the same manifest item more than once | [Keep the first occurrence, drop the later ones](#opf-034--rsc-005--duplicate-spine-itemref) |
 | `HTM-004` | `htm.doctype.epub3_obsolete_public_id` | AutoSafe | An EPUB 3 document's DOCTYPE carries an obsolete PUBLIC identifier | [Reduce it to `<!DOCTYPE html>`](#htm-004--obsolete-or-unrecognized-doctype) |
 | `HTM-004` | `htm.doctype.epub2_unrecognized_public_id` | ConfirmNeeded | An EPUB 2 document's DOCTYPE isn't a recognized XHTML 1.1 / OEB identifier | [Canonicalize a malformed XHTML 1.1 id; decline a genuinely different DTD](#htm-004--obsolete-or-unrecognized-doctype) |
-| `HTM-046` | *(none)* | AutoSafe | A fixed-layout document's only viewport tag is named `Viewport` (another letter case) | [Lowercase the name](#htm-046--a-viewport-meta-named-in-another-case) |
+| `HTM-046` | `layout.viewport.missing_meta` | AutoSafe | A fixed-layout document's only viewport tag is named `Viewport` (another letter case) | [Lowercase the name](#htm-046--a-viewport-meta-named-in-another-case) |
 | `RSC-005` | `ncx.ids.duplicate_id` | ConfirmNeeded | Two or more NCX elements share an `id` | [Keep the first, rename later duplicates uniquely](#rsc-005--ncx-internal-consistency) |
 | `RSC-005` | `ncx.play_order.duplicate`, `…target_mismatch`, `…gap`, `…no_origin` | ConfirmNeeded | The NCX's `playOrder` values are inconsistent | [Reassign densely by document order, same target → same number](#rsc-005--ncx-internal-consistency) |
 | `RSC-005` | `opf.content_document.lang_xmllang_mismatch` | AutoSafe | `lang` and `xml:lang` disagree on one element | [Fill the empty one from the populated one; decline if both are set](#rsc-005--lang-and-xmllang-disagree) |
@@ -75,13 +75,13 @@ grows one carefully-argued entry at a time.
 | `RSC-007` | `opf.content_document.reference_missing_resource` (a `<script src>`) | ConfirmNeeded | A script element names a file the book does not contain | [Delete the element; drop `scripted` if nothing else needs it](#rsc-007--a-script-src-whose-file-is-not-in-the-book) |
 | `RSC-005` | `opf.package.opf_identifier_not_empty` (an extra one) | ConfirmNeeded | An empty `<dc:identifier>` with no `id`, beside a real one | [Drop it; never the unique-identifier anchor](#rsc-005--an-empty-extra-dcidentifier) |
 | `OPF-001` | `opf.package.unrecognized_version` | ConfirmNeeded | The package declares a `version` that is not an EPUB version, so the book has never been validated | [Set it to `2.0` when only EPUB 2 fits](#opf-001--a-package-version-that-is-not-an-epub-version) |
-| `OPF-035` / `OPF-043` | *(none)* | ConfirmNeeded | An XHTML file is declared `text/html` (a warning in EPUB 2, an error in EPUB 3; either way the file is never fully checked) | [Declare it `application/xhtml+xml`, once the file is shown to be XHTML](#opf-035--opf-043--an-xhtml-file-declared-texthtml) |
+| `OPF-035` / `OPF-043` | `opf.manifest_item.text_html_media_type` / `opf.spine.non_content_no_fallback` | ConfirmNeeded | An XHTML file is declared `text/html` (a warning in EPUB 2, an error in EPUB 3; either way the file is never fully checked) | [Declare it `application/xhtml+xml`, once the file is shown to be XHTML](#opf-035--opf-043--an-xhtml-file-declared-texthtml) |
 | `OPF-029` | `opf.manifest_item.declared_media_type_mismatch` (both types core raster) | ConfirmNeeded | An image is declared as one core image type and holds another (a PNG declared `image/jpeg`) | [Declare the type the file holds](#opf-029--an-image-declared-as-another-core-image-type) |
 | `OPF-030` / `RSC-005` | `opf.package.unique_identifier_unresolved`, `opf.package.opf_identifier_not_empty` | ConfirmNeeded | The package's declared unique identifier resolves to nothing usable | [Attach the declared id to the book's one real identifier](#opf-030--rsc-005--the-packages-declared-identifier-points-at-nothing-usable) |
 | `RSC-005` | `htm.epub2_dom.nested_anchor` | ConfirmNeeded | An `<a>` with only an `id` wraps a real link | [Unwrap it, moving the `id` to the child](#rsc-005--an-anchor-target-wrapped-around-a-link) |
 | `RSC-005` | `opf.content_document.no_interactive_in_a__a` | ConfirmNeeded | The same nesting, in an EPUB 3 document | [The same repair, under the same fix id](#rsc-005--an-anchor-target-wrapped-around-a-link) |
 | `RSC-005` | `navdoc.ol.empty` | ConfirmNeeded | An optional `<nav>` in the navigation document holds an `<ol>` with no `<li>` | [Delete the whole `<nav>`](#rsc-005--an-optional-nav-whose-list-is-empty) |
-| `OPF-054` | *(none)* | ConfirmNeeded | A `<dc:date>` holds no date at all (EPUB 2) | [Drop the empty element; never touch a non-empty one](#opf-054--an-empty-dcdate-epub-2) |
+| `OPF-054` | `opf.metadata.date_invalid` | ConfirmNeeded | A `<dc:date>` holds no date at all (EPUB 2) | [Drop the empty element; never touch a non-empty one](#opf-054--an-empty-dcdate-epub-2) |
 | `OPF-072` | `opf.metadata.empty_element` | ConfirmNeeded | An optional Dublin Core element is empty (EPUB 2) | [Drop it; never a required one](#opf-072--an-empty-optional-dublin-core-element-epub-2) |
 | `RSC-005` | `opf.package.dc_value_not_empty` | ConfirmNeeded | A Dublin Core element other than the required three is empty (EPUB 3) | [Drop it, `dc:date` included; only what was reported](#rsc-005--an-empty-dublin-core-element-epub-3) |
 | `RSC-005` / `RSC-025` | `svg.attributes.attribute_not_allowed` (a lowercased camelCase name) | AutoSafe | An SVG attribute was lowercased by an HTML tool (`viewbox`), so an XML reading system ignores it | [Restore the name's case from the HTML standard's own table](#rsc-005--rsc-025--an-svg-attribute-whose-name-lost-its-case) |
@@ -262,9 +262,9 @@ the file is left untouched.
 
 ## NCX-001 — NCX dtb:uid mismatch
 
-**Finding.** `NCX-001`. The NCX's `<meta name="dtb:uid" content="…">` doesn't
-match the package's unique identifier. This finding carries no `rule`/`params`,
-but its epubcheck ID is unambiguous, so epubsana dispatches on the ID.
+**Finding.** `NCX-001` / `ncx.uid.package_identifier_mismatch`. The NCX's
+`<meta name="dtb:uid" content="…">` doesn't match the package's unique
+identifier.
 
 **Fix** (`fix.ncx_dtb_uid`, ConfirmNeeded). Set the NCX `dtb:uid` content to the
 package's unique identifier — the `dc:identifier` the OPF `unique-identifier`
@@ -601,9 +601,7 @@ Geceleri*); this was their last error. *Dahi Diktatör* keeps an empty
 
 ## PKG-006 / PKG-007 / PKG-005 — the `mimetype` entry's packaging
 
-**Finding.** `PKG-006` (no `rule` sub-code — the code is unambiguous on its own,
-and its subject is the container itself, so there is nothing to disambiguate).
-The archive has a `mimetype` entry, but it is not the first one. OCF requires the
+**Finding.** `PKG-006` / `ocf.mimetype.not_first_entry`. The archive has a `mimetype` entry, but it is not the first one. OCF requires the
 `mimetype` entry to come first and to be stored uncompressed, so that a reader
 can identify the file by reading its opening bytes.
 
@@ -614,7 +612,7 @@ when the entry is first; one that is neither first nor stored is `PKG-006`.
 `PKG-007` has a second rule, `ocf.mimetype.wrong_content`, for the entry's
 bytes; this fix does not read it (see below).
 
-`PKG-005` (also no `rule`): the `mimetype` entry is first, but its ZIP header
+`PKG-005` / `ocf.mimetype.extra_field`: the `mimetype` entry is first, but its ZIP header
 carries an extra field, so its contents do not sit at the fixed offset a reader
 looks at. On the test shelf it is a 36-byte field in eight books.
 
@@ -724,8 +722,8 @@ makes a test fail.
 > reader as a question (its preview shows the decoded characters).
 
 **Findings.**
-- `CSS-004` (no `rule`, or `css.charset.not_utf8_or_utf16` /
-  `css.encoding.utf32` once epubveri sends them), located at a stylesheet: *@charset value 'X' names
+- `CSS-004` / `css.charset.not_utf8_or_utf16` or
+  `css.encoding.utf32`, located at a stylesheet: *@charset value 'X' names
   E, which is not utf-8 or utf-16*. EPUB 3.3 (`#sec-css-req`) and OPS 2.0.1 §1.4.1.5
   allow a stylesheet only in UTF-8 or UTF-16. epubveri reads the byte-exact
   declaration of CSS Syntax 3 §3.2 (styloria's `charset_rule`).
@@ -864,7 +862,7 @@ naming the NCX, and two location filters the findings already imply).
   `toc` (OPF 2.0.1 §2.4.1.2 requires it to name the NCX).
 - `OPF-049` / `opf.spine.toc_idref_not_in_manifest`, `params[0]` = the
   value: `toc` names no manifest item.
-- `OPF-050` (no `rule`): `toc` names an item whose media type is not
+- `OPF-050` / `opf.spine.toc_media_type_not_ncx`: `toc` names an item whose media type is not
   `application/x-dtbncx+xml`.
 
 **Why there is one answer.** `toc` means one thing, "this item is the NCX".
@@ -887,11 +885,15 @@ none to the book's NCX.
 > `manifest-lists-package-doc`, `mimetype-in-manifest`,
 > `container-in-manifest`; 0 on the shelf.
 
-**Findings.** `OPF-099` (at the package document): an item references the
-package document itself. `SPEC-006` (at the package document): an item
-references `mimetype`. `PKG-025` (at the file): a file inside `META-INF/` is
-declared as a publication resource. None carries `params`; the item is the
-one whose `href`, resolved against the package document, names that file.
+**Findings.**
+- `OPF-099` / `opf.manifest_item.references_package`, at the package document:
+  an item references the package document itself.
+- `SPEC-006` / `opf.manifest.mimetype_listed`, at the package document: an item
+  references `mimetype`.
+- `PKG-025` / `ocf.meta_inf.publication_resource`, at the file: a file inside
+  `META-INF/` is declared as a publication resource.
+
+No `params` are read; the item is the one whose `href`, resolved against the package document, names that file.
 
 **Why there is one answer.** OCF says these files are not publication
 resources (the package document is the publication's own description,
@@ -964,7 +966,7 @@ parse.
 
 ## PKG-014 — an empty directory entry
 
-**Finding.** `PKG-014` (a warning, no `rule`). The ZIP holds a directory entry,
+**Finding.** `PKG-014` / `ocf.container.empty_directory` (a warning). The ZIP holds a directory entry,
 such as `OEBPS/fonts/`, with nothing inside it: a tool moved or removed the files
 and left the folder behind. The finding's location is the directory's name.
 
@@ -2339,7 +2341,7 @@ the weight for everything else.
 
 ## OPF-054 — an empty `<dc:date>` (EPUB 2)
 
-**Finding.** `OPF-054`, **no `rule`**, reported on the package document at the
+**Finding.** `OPF-054` / `opf.metadata.date_invalid`, reported on the package document at the
 offending element: *dc:date value '' is empty or doesn't conform to ISO 8601*.
 Contributed as a requirement by `epublift`, which carried its own repair for it
 ([#5](https://github.com/veripublica/epubsana/issues/5)).
@@ -2669,13 +2671,13 @@ removes a line from an epubcheck report that describes a name, not a fault.
 > **Written spec-first on 2026-10-16**, on epublift's report of the EPUB 3
 > shape. The finding shapes below are what epubveri 0.28.0 reports.
 
-**Findings.** Neither carries a `rule` or `params`; the finding's `position`
-(line and column in the package document) names the element.
+**Findings.** The finding's `position` (line and column in the package
+document) names the element.
 
-- **`OPF-035`**, warning, **EPUB 2 only**: *manifest item 'c1.html' should be
+- **`OPF-035`** / `opf.manifest_item.text_html_media_type`, warning, **EPUB 2 only**: *manifest item 'c1.html' should be
   declared application/xhtml+xml, not text/html*. Reported at the manifest
   `<item>`, whatever the file holds.
-- **`OPF-043`**, error, **EPUB 3**: *spine item idref 'c1' has non-content
+- **`OPF-043`** / `opf.spine.non_content_no_fallback`, error, **EPUB 3**: *spine item idref 'c1' has non-content
   media-type 'text/html' with no fallback*. Reported at the spine `<itemref>`.
   EPUB 2 exempts `text/html` here; EPUB 3 does not. The same finding is raised
   for any non-content type in the spine (audio, an image); only an itemref whose
@@ -2755,8 +2757,8 @@ error, located at the **image's container path** (not the package document),
 `params` = `[declared, actual]`: the type the manifest declares, and the type
 epubveri sniffed from the file's signature (`image/jpeg`, `image/png`,
 `image/gif`, `image/webp`, `image/tiff`, `image/bmp`). It is raised only when
-the two differ; a file whose signature matches nothing draws the same id with
-no rule and no `params`, and is not this fixer's.
+the two differ; a file whose signature matches nothing draws the same id under
+`opf.image.media_type_mismatch`, and is not this fixer's.
 
 **Why it is one repair here, when the rule in general is not ours.** The
 declaration and the file disagree, and elsewhere choosing between them is not
@@ -4150,8 +4152,7 @@ trial validation never declined anything here; the guard is pinned by tests on a
 > fixers). AutoSafe, as `fix.svg_attribute_case`: a case-only rename to what
 > an HTML reader already reads.
 
-**Finding.** `HTM-046` (no `rule`, or `layout.viewport.missing_meta` once
-epubveri sends it), located at a fixed-layout XHTML content
+**Finding.** `HTM-046` / `layout.viewport.missing_meta`, located at a fixed-layout XHTML content
 document: *fixed-layout content document has no viewport meta element*.
 EPUB 3.3 §8.2.2.6 (`#sec-fxl-icb-html`) requires the initial containing block
 of such a document to come from a viewport `<meta>`, and appendix F
@@ -4648,7 +4649,7 @@ the two never edit the same element (checked: 0.46.1 proposes nothing for it).
 
 > **Written spec-first on 2026-11-04**, before the code.
 
-**Finding.** `CSS-001`, no rule key, **error**, EPUB 3 only. EPUB 3.3 §6.3.1.2:
+**Finding.** `CSS-001` / `css.property.direction_or_bidi`, **error**, EPUB 3 only. EPUB 3.3 §6.3.1.2:
 a CSS style sheet "MUST NOT include the `direction` property". An EPUB 2 book
 may carry it, so it surfaces when the book is upgraded or when a package already
 declares EPUB 3. The note in that section gives the reason (reading systems may

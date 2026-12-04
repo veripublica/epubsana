@@ -527,9 +527,21 @@ members = ["epubsana-wasm"]
 # note says (one RSC-007 after a dropped `@import`, CSS-030, two RSC-028
 # `invalid_utf8`, one new OPF-097 usage).
 #
+# **0.55.0 (2026-12-04, R19 round 2026-12-03), and every finding has a `rule`.**
+# 0.52.0 and 0.53.0 gave keys to the ids that had none. `fix.spine_toc` and
+# `fix.reserved_manifest_item` matched `OPF-050`, `OPF-099`, `SPEC-006` and
+# `PKG-025` by an absent rule and would have stopped without a word; their tests
+# caught it. All fixers now read the keys, and `plan` asserts in a debug build
+# that each proposal names a finding of its report. So this is a real floor:
+# below 0.53.0 those fixers find nothing. Measured on 574 books (0.47.0 vs this):
+# plan, outcome and repaired bytes identical; new findings are `<a target>` in
+# EPUB 2 (26 in 10 books) and SPEC-009, text not in NFC (26 in 12). On the 908 of
+# 914 epub-test-books sets that load (`eae787a1`), plans change in 3: one false
+# HTM-004 gone, and two `href="?x"` items that are OPF-099 now.
+#
 # For local co-development of epubveri, add an uncommitted override:
 #   [patch.crates-io] epubveri = { path = "../epubveri" }
-epubveri = "0.51.1"
+epubveri = "0.55.0"
 # CSS, located: the family's own parser, taken directly as a peer (Baris,
 # 2026-10-18; epubveri will not re-export it). Two conditions. **One styloria
 # in the lock**: the requirement is epubveri's own (`0.23`), so the text we

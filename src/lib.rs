@@ -558,17 +558,8 @@ type Key = (&'static str, Option<&'static str>);
 /// counted beside these, not listed here, because it is a severity rather than
 /// a rule.
 ///
-/// The last two are [`BLINDING_IDS`] under the keys epubveri will give them.
-const BLINDING_RULES: &[&str] = &[
-    "opf.package.unrecognized_version",
-    "opf.manifest_item.text_html_media_type",
-    "opf.spine.non_content_no_fallback",
-];
-
-/// The same, for findings that carry no rule and are matched by id.
-///
-/// Both are a manifest item declared `text/html`, which epubveri does not check
-/// as a content document (measured 2026-10-16, epubveri 0.28.0):
+/// The last two are a manifest item declared `text/html`, which epubveri does
+/// not check as a content document (measured 2026-10-16, epubveri 0.28.0):
 ///
 /// - `OPF-043`, EPUB 3: a spine item of a non-content type with no fallback is
 ///   not opened at all, so a `text/html` XHTML file there has never been checked.
@@ -580,12 +571,15 @@ const BLINDING_RULES: &[&str] = &[
 /// `OPF-043` is also raised for audio or an image in the spine, where nothing is
 /// hidden. The line is drawn at the fix: only `fix.html_media_type` lowers
 /// either count.
-const BLINDING_IDS: &[&str] = &["OPF-035", "OPF-043"];
+const BLINDING_RULES: &[&str] = &[
+    "opf.package.unrecognized_version",
+    "opf.manifest_item.text_html_media_type",
+    "opf.spine.non_content_no_fallback",
+];
 
 /// Findings counted by `(id, rule)`, plus the count of findings meaning the
-/// detector could not look — every fatal, every [`BLINDING_RULES`] finding and
-/// every [`BLINDING_IDS`] one — which the revealed-rise rule compares. See
-/// [`repair`].
+/// detector could not look — every fatal and every [`BLINDING_RULES`] finding — which the
+/// revealed-rise rule compares. See [`repair`].
 struct Tally {
     counts: std::collections::BTreeMap<Key, usize>,
     blind: usize,
@@ -600,10 +594,7 @@ impl Tally {
         let stopped = r
             .messages
             .iter()
-            .filter(|m| match m.rule {
-                Some(rule) => BLINDING_RULES.contains(&rule),
-                None => BLINDING_IDS.contains(&m.id),
-            })
+            .filter(|m| m.rule.is_some_and(|rule| BLINDING_RULES.contains(&rule)))
             .count();
         Tally {
             counts,
@@ -938,10 +929,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A finding that means the detector could not look counts as one whether
-    /// it comes without a rule or with the key epubveri will give it.
+    /// Both `text/html` findings mean the detector could not look, by their
+    /// rule; the same id under another rule does not.
     #[test]
-    fn a_blinding_finding_is_counted_with_and_without_its_key() {
+    fn a_blinding_finding_is_counted_by_its_rule() {
         let ws = Workspace::load(&fixture_epub()).unwrap();
         let mut r = ws.detect().unwrap();
         let m = r.messages[0].clone();
@@ -949,13 +940,13 @@ pub(crate) mod tests {
             ("OPF-035", "opf.manifest_item.text_html_media_type"),
             ("OPF-043", "opf.spine.non_content_no_fallback"),
         ] {
-            for (rule, blind) in [(None, 1), (Some(key), 1), (Some("opf.other"), 0)] {
+            for (rule, blind) in [(key, 1), ("opf.other", 0)] {
                 let mut one = m.clone();
                 one.id = id;
-                one.rule = rule;
+                one.rule = Some(rule);
                 one.severity = epubveri::report::Severity::Warning;
                 r.messages = vec![one];
-                assert_eq!(Tally::of(&r).blind, blind, "{id} {rule:?}");
+                assert_eq!(Tally::of(&r).blind, blind, "{id} {rule}");
             }
         }
     }

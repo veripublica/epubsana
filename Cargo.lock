@@ -72,9 +72,9 @@ dependencies = [
 
 [[package]]
 name = "epubveri"
-version = "0.51.2"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b475c714a4c52a9852ee1b097483c8087daa2bb045d168675f78a965e6b1f99"
+checksum = "8812c8200cdb32e124411a20ce6ce93cf85027a95096c05a2b0c2b9b3b1dcb92"
 dependencies = [
  "flate2",
  "roxmltree",
@@ -215,9 +215,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "proc-macro2"

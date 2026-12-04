@@ -143,6 +143,21 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(empty_directories(report, ws));
     // Future fixers append here, in a sensible confirm order — and in
     // `handled_rules()` below.
+    debug_assert!(
+        fixes.iter().all(|f| {
+            f.addresses_rule
+                .is_some_and(|r| handled_rules().contains(&r))
+                && report
+                    .messages
+                    .iter()
+                    .any(|m| m.id == f.addresses_id && m.rule == f.addresses_rule)
+        }),
+        "a proposal names a finding the report does not hold, or an unlisted rule: {:?}",
+        fixes
+            .iter()
+            .map(|f| (f.fix_id, &f.addresses_id, f.addresses_rule))
+            .collect::<Vec<_>>()
+    );
     fixes
 }
 
@@ -156,23 +171,16 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
 /// like a fixer that does not exist), which is precisely the confusion that made
 /// this list necessary.
 ///
-/// **Four fixers dispatch on a bare `id`, and two of those ids have since grown
-/// a rule.** `NCX-001` and `PKG-006` were rule-less when their fixers were
-/// written; epubveri 0.9.11 named them `ncx.uid.package_identifier_mismatch` and
-/// `ocf.mimetype.not_first_entry`. The dispatch still keys on the id, because
-/// our floor is 0.9.7 where the slugs do not exist — but the rules belong in
-/// this list, since a census that reads it would otherwise file two rules we
-/// fix under *no fixer at all*, which is precisely the mislabelling this list
-/// exists to prevent. `OPF-054` is still rule-less, and so are `OPF-035` and
-/// `OPF-043`, which `fix.html_media_type` dispatches on, and `CSS-001`, which
-/// `fix.css_direction_ltr` does.
-///
-/// **Keep this in sync with [`plan`].** Nothing enforces it at compile time; the
-/// census cross-checks at runtime and reports any rule a proposal addressed that
-/// is missing here, so drift announces itself on the next shelf run.
+/// **Keep this in sync with [`plan`].** In a debug build `plan` asserts that every
+/// proposal names a finding of the report it was planned from, under a rule
+/// listed here. So a key epubveri renames or adds fails the tests instead of
+/// leaving a proposal with the wrong rule and severity.
 pub fn handled_rules() -> &'static [&'static str] {
     &[
+        "css.charset.not_utf8_or_utf16",
+        "css.encoding.utf32",
         "css.font_face.missing_target",
+        "css.property.direction_or_bidi",
         "css.stylesheet.unterminated",
         "css.url.missing_resource",
         "htm.doctype.epub2_unrecognized_public_id",
@@ -181,6 +189,7 @@ pub fn handled_rules() -> &'static [&'static str] {
         "htm.entity.undeclared",
         "htm.epub2_dom.nested_anchor",
         "htm.obsolete_attribute",
+        "layout.viewport.missing_meta",
         "navdoc.ol.empty",
         "ncx.ids.duplicate_id",
         "ncx.ids.invalid_ncname",
@@ -191,7 +200,10 @@ pub fn handled_rules() -> &'static [&'static str] {
         // One shape inside it: a `navPoint` with no `id`.
         "ncx.schema_violation",
         "ncx.uid.package_identifier_mismatch",
+        "ocf.container.empty_directory",
         "ocf.container.schema_violation",
+        "ocf.meta_inf.publication_resource",
+        "ocf.mimetype.extra_field",
         "ocf.mimetype.not_first_entry",
         "ocf.mimetype.not_stored_uncompressed",
         "ocf.mimetype.wrong_content",
@@ -214,11 +226,15 @@ pub fn handled_rules() -> &'static [&'static str] {
         "opf.guide.reference_fragment_not_defined",
         "opf.guide.reference_missing_resource",
         "opf.language.invalid_tag",
+        "opf.manifest.mimetype_listed",
         // One shape inside it: a core image declared as another core image.
         "opf.manifest_item.declared_media_type_mismatch",
         "opf.manifest_item.missing_resource",
         "opf.manifest_item.non_preferred_media_type",
+        "opf.manifest_item.references_package",
+        "opf.manifest_item.text_html_media_type",
         "opf.manifest_item.unencoded_space_in_href",
+        "opf.metadata.date_invalid",
         "opf.metadata.empty_element",
         "opf.metadata.invalid_dcterms_modified",
         "opf.ncx.content_src_missing_resource",
@@ -231,7 +247,9 @@ pub fn handled_rules() -> &'static [&'static str] {
         "opf.spine.duplicate_itemref",
         "opf.spine.itemref_idref_not_in_manifest",
         "opf.spine.missing_toc_epub2",
+        "opf.spine.non_content_no_fallback",
         "opf.spine.toc_idref_not_in_manifest",
+        "opf.spine.toc_media_type_not_ncx",
         "svg.attributes.attribute_not_allowed",
         "svg.elements.element_not_allowed",
         "xml.encoding.declared_non_utf8",
@@ -1769,9 +1787,11 @@ fn declared_charset(content: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+/// [`ncx_dtb_uid`]'s rule (`NCX-001`).
+const NCX_UID_MISMATCH: &str = "ncx.uid.package_identifier_mismatch";
+
 /// `NCX-001`: the NCX `dtb:uid` doesn't match the package's unique identifier.
-/// This finding carries no `rule`/`params`, but the `id` is unambiguous, so we
-/// dispatch on it. The fix sets the NCX `<meta name="dtb:uid">` content to the
+/// The fix sets the NCX `<meta name="dtb:uid">` content to the
 /// exact value of the OPF's unique identifier (the `dc:identifier` referenced by
 /// `package/@unique-identifier`) — deterministic, single-valued, no guessing.
 /// Declines if the package identifier can't be resolved or the NCX won't parse.
@@ -1779,7 +1799,7 @@ fn declared_charset(content: &str) -> Option<String> {
 fn ncx_dtb_uid(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     let mut ncx_files: BTreeSet<String> = BTreeSet::new();
     for m in &report.messages {
-        if m.id == "NCX-001"
+        if m.rule == Some(NCX_UID_MISMATCH)
             && let Some(loc) = m.location.as_deref()
         {
             ncx_files.insert(loc.to_string());
@@ -1800,8 +1820,8 @@ fn ncx_dtb_uid(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
         fixes.push(ProposedFix {
             fix_id: "fix.ncx_dtb_uid",
             addresses_id: "NCX-001".to_string(),
-            addresses_rule: None,
-            addresses_severity: addressed_severity(report, "NCX-001", None),
+            addresses_rule: Some(NCX_UID_MISMATCH),
+            addresses_severity: addressed_severity(report, "NCX-001", Some(NCX_UID_MISMATCH)),
             tier: Tier::ConfirmNeeded,
             title: format!("Sync the NCX dtb:uid to the package identifier in {file}"),
             rationale: "The NCX `dtb:uid` must equal the package's unique identifier — the \
@@ -3222,7 +3242,7 @@ fn lowercase_viewport_name(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// The key epubveri will give `HTM-046`, which has none up to 0.52.0.
+/// [`viewport_name_case`]'s rule (`HTM-046`).
 const VIEWPORT_MISSING_META: &str = "layout.viewport.missing_meta";
 
 /// `HTM-046`: a fixed-layout XHTML document has no `<meta>`
@@ -3232,16 +3252,12 @@ const VIEWPORT_MISSING_META: &str = "layout.viewport.missing_meta";
 /// string. The value is lowercased in place. A trial on a copy of the book
 /// declines a document where any `(id, rule)` count rises (a `content` the viewport grammar rejects). See `docs/FIXERS.md`.
 fn viewport_name_case(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
-    let mut rule = None;
-    let mut docs: BTreeSet<&str> = BTreeSet::new();
-    for m in report
+    let docs: BTreeSet<&str> = report
         .messages
         .iter()
-        .filter(|m| m.id == "HTM-046" && matches!(m.rule, None | Some(VIEWPORT_MISSING_META)))
-    {
-        rule = m.rule;
-        docs.extend(m.location.as_deref());
-    }
+        .filter(|m| m.rule == Some(VIEWPORT_MISSING_META))
+        .filter_map(|m| m.location.as_deref())
+        .collect();
     let mut planned: BTreeMap<String, String> = BTreeMap::new();
     for doc in docs {
         if let Some(after) = ws
@@ -3267,8 +3283,8 @@ fn viewport_name_case(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     vec![ProposedFix {
         fix_id: "fix.viewport_name_case",
         addresses_id: "HTM-046".to_string(),
-        addresses_rule: rule,
-        addresses_severity: addressed_severity(report, "HTM-046", rule),
+        addresses_rule: Some(VIEWPORT_MISSING_META),
+        addresses_severity: addressed_severity(report, "HTM-046", Some(VIEWPORT_MISSING_META)),
         tier: Tier::AutoSafe,
         title: format!(
             "Lowercase the viewport tag's name in {n} fixed-layout document{}",
@@ -8589,6 +8605,9 @@ fn plan_nested_anchor_unwraps(text: &str) -> Option<Vec<MetaEdit>> {
     (!edits.is_empty()).then_some(edits)
 }
 
+/// [`empty_dc_date`]'s rule (`OPF-054`).
+const DC_DATE_INVALID: &str = "opf.metadata.date_invalid";
+
 /// `OPF-054`: a `<dc:date>` that holds no date at all. Drop the element.
 ///
 /// **Dispatches on the bare `id`** — this site has no `rule` and needs none: it
@@ -8621,7 +8640,7 @@ fn empty_dc_date(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     let files: BTreeSet<&str> = report
         .messages
         .iter()
-        .filter(|m| m.id == "OPF-054")
+        .filter(|m| m.rule == Some(DC_DATE_INVALID))
         .filter_map(|m| m.location.as_deref())
         .collect();
 
@@ -8639,8 +8658,8 @@ fn empty_dc_date(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
         fixes.push(ProposedFix {
             fix_id: "fix.empty_dc_date",
             addresses_id: "OPF-054".to_string(),
-            addresses_rule: None,
-            addresses_severity: addressed_severity(report, "OPF-054", None),
+            addresses_rule: Some(DC_DATE_INVALID),
+            addresses_severity: addressed_severity(report, "OPF-054", Some(DC_DATE_INVALID)),
             tier: Tier::ConfirmNeeded,
             title: format!("Drop {n} empty <dc:date> element(s) in {file}"),
             rationale: "A <dc:date> with no content states no date: there is nothing in it to \
@@ -9044,6 +9063,9 @@ fn push_nested_rules<'s, 'a>(
     }
 }
 
+/// [`css_direction_ltr`]'s rule (`CSS-001`).
+const CSS_DIRECTION_OR_BIDI: &str = "css.property.direction_or_bidi";
+
 /// `CSS-001`: `direction: ltr` in an EPUB 3 book, where EPUB 3.3 §6.3.1.2 says a
 /// style sheet "MUST NOT include the `direction` property". `ltr` is the
 /// property's initial value, so deleting it changes nothing unless something
@@ -9056,7 +9078,7 @@ fn css_direction_ltr(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     let files: BTreeSet<&str> = report
         .messages
         .iter()
-        .filter(|m| m.id == "CSS-001")
+        .filter(|m| m.rule == Some(CSS_DIRECTION_OR_BIDI))
         .filter_map(|m| m.location.as_deref())
         .collect();
     if files.is_empty() || book_may_set_direction(ws) {
@@ -9077,8 +9099,8 @@ fn css_direction_ltr(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
         fixes.push(ProposedFix {
             fix_id: "fix.css_direction_ltr",
             addresses_id: "CSS-001".to_string(),
-            addresses_rule: None,
-            addresses_severity: addressed_severity(report, "CSS-001", None),
+            addresses_rule: Some(CSS_DIRECTION_OR_BIDI),
+            addresses_severity: addressed_severity(report, "CSS-001", Some(CSS_DIRECTION_OR_BIDI)),
             tier: Tier::ConfirmNeeded,
             title: format!(
                 "Delete {n} `direction: ltr` declaration{} in {file}",
@@ -10264,9 +10286,11 @@ fn compute_media_type_edits(
 
 /// The two findings for an XHTML file declared `text/html`: `OPF-035` (EPUB 2,
 /// warning, at the manifest `<item>`) and `OPF-043` (EPUB 3, error, at the spine
-/// `<itemref>`). Neither carries a rule up to epubveri 0.52.0, so they are matched
-/// by id, and the proposal names whatever rule the finding has.
-const HTML_MEDIA_TYPE_IDS: [&str; 2] = ["OPF-035", "OPF-043"];
+/// `<itemref>`), by rule.
+const HTML_MEDIA_TYPE_RULES: [&str; 2] = [
+    "opf.manifest_item.text_html_media_type",
+    "opf.spine.non_content_no_fallback",
+];
 
 /// `OPF-035` / `OPF-043`: a manifest item declares `text/html` for a file that is
 /// XHTML. Rewrites the declaration to `application/xhtml+xml`.
@@ -10277,8 +10301,7 @@ const HTML_MEDIA_TYPE_IDS: [&str; 2] = ["OPF-035", "OPF-043"];
 /// must first be shown to be XHTML ([`is_xhtml_document`]): real HTML would trade
 /// a warning for a fatal, and converting it is an editor's job.
 ///
-/// **The finding is found by its position.** Neither id carries `params` or an
-/// `element_path`, so the reported line and column name the element, and the
+/// **The finding is found by its position,** which both ids carry: the reported line and column name the element, and the
 /// element must be what the finding describes — an `<item>` declared `text/html`,
 /// or an `<itemref>` whose one item is — or the finding is declined, never
 /// re-anchored. `OPF-043` is raised for any non-content spine type; an itemref on
@@ -10296,7 +10319,7 @@ fn html_media_type(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     for m in report
         .messages
         .iter()
-        .filter(|m| HTML_MEDIA_TYPE_IDS.contains(&m.id))
+        .filter(|m| m.rule.is_some_and(|r| HTML_MEDIA_TYPE_RULES.contains(&r)))
     {
         let (Some(opf), Some(p)) = (m.location.as_deref(), m.position.as_ref()) else {
             continue;
@@ -10982,6 +11005,10 @@ fn plan_empty_nav_drops(text: &str) -> Option<Vec<MetaEdit>> {
 /// preserves packaging, and this proposes the repair in the open.
 /// `PKG-007`'s rule for a `mimetype` entry that is first but compressed.
 const MIMETYPE_NOT_STORED: &str = "ocf.mimetype.not_stored_uncompressed";
+/// `PKG-006`'s rule: the `mimetype` entry is not the first.
+const MIMETYPE_NOT_FIRST: &str = "ocf.mimetype.not_first_entry";
+/// `PKG-005`'s rule: the `mimetype` entry's ZIP header has an extra field.
+const MIMETYPE_EXTRA_FIELD: &str = "ocf.mimetype.extra_field";
 
 fn mimetype_packaging(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     // PKG-006 (not first), PKG-007 `not_stored_uncompressed` (first but
@@ -10991,17 +11018,12 @@ fn mimetype_packaging(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     // PKG-007's other rule, `wrong_content`, is about the bytes, which this
     // edit writes unchanged, so it is not read here.
     let id = [
-        ("PKG-006", None),
-        ("PKG-007", Some(MIMETYPE_NOT_STORED)),
-        ("PKG-005", None),
+        ("PKG-006", MIMETYPE_NOT_FIRST),
+        ("PKG-007", MIMETYPE_NOT_STORED),
+        ("PKG-005", MIMETYPE_EXTRA_FIELD),
     ]
     .into_iter()
-    .find(|(id, rule)| {
-        report
-            .messages
-            .iter()
-            .any(|m| m.id == *id && rule.is_none_or(|r| m.rule == Some(r)))
-    });
+    .find(|(_, rule)| report.messages.iter().any(|m| m.rule == Some(*rule)));
     let Some((id, rule)) = id else {
         return Vec::new();
     };
@@ -11030,8 +11052,8 @@ fn mimetype_packaging(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     vec![ProposedFix {
         fix_id: "fix.mimetype_packaging",
         addresses_id: id.to_string(),
-        addresses_rule: rule,
-        addresses_severity: addressed_severity(report, id, rule),
+        addresses_rule: Some(rule),
+        addresses_severity: addressed_severity(report, id, Some(rule)),
         tier: Tier::AutoSafe,
         title: title.to_string(),
         rationale: "OCF requires the `mimetype` entry to be the archive's first entry, stored \
@@ -11355,7 +11377,7 @@ type CharsetFindings = BTreeMap<String, (&'static str, Option<&'static str>, Opt
 type CharsetGroups =
     BTreeMap<(bool, &'static str, Option<&'static str>), Vec<(String, CharsetPlan)>>;
 
-/// The keys epubveri will give `CSS-004`, which has none up to 0.52.0.
+/// `CSS-004`'s two rules.
 const CSS_CHARSET_NOT_UTF: &str = "css.charset.not_utf8_or_utf16";
 const CSS_ENCODING_UTF32: &str = "css.encoding.utf32";
 
@@ -11363,9 +11385,7 @@ fn charset_findings(report: &Report) -> CharsetFindings {
     let mut out = CharsetFindings::new();
     for m in &report.messages {
         let key = match (m.id, m.rule) {
-            ("CSS-004", None | Some(CSS_CHARSET_NOT_UTF | CSS_ENCODING_UTF32)) => {
-                (m.id, m.rule, None)
-            }
+            ("CSS-004", Some(CSS_CHARSET_NOT_UTF | CSS_ENCODING_UTF32)) => (m.id, m.rule, None),
             ("RSC-028", Some(XML_DECLARED_NON_UTF8 | OPF_DECLARED_NON_UTF8)) => {
                 (m.id, m.rule, m.params.first().cloned())
             }
@@ -11647,7 +11667,8 @@ fn spine_qname_len(text: &str, start: usize) -> Option<usize> {
 }
 
 /// `RSC-005` `opf.spine.missing_toc_epub2`, `OPF-049`
-/// `opf.spine.toc_idref_not_in_manifest`, `OPF-050`: `<spine toc>` missing,
+/// `opf.spine.toc_idref_not_in_manifest`, `OPF-050`
+/// `opf.spine.toc_media_type_not_ncx`: `<spine toc>` missing,
 /// naming nothing, or naming an item that is not an NCX, while the manifest
 /// holds exactly one NCX. `toc` is pointed at it. See `docs/FIXERS.md`.
 fn spine_toc(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
@@ -11660,7 +11681,7 @@ fn spine_toc(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
                 (m.id, m.rule),
                 ("RSC-005", Some("opf.spine.missing_toc_epub2"))
                     | ("OPF-049", Some("opf.spine.toc_idref_not_in_manifest"))
-                    | ("OPF-050", None)
+                    | ("OPF-050", Some("opf.spine.toc_media_type_not_ncx"))
             )
     }) else {
         return Vec::new();
@@ -11758,6 +11779,11 @@ fn reserved_item_drops(
     Some(out)
 }
 
+/// [`reserved_manifest_items`]'s three rules.
+const ITEM_IS_PACKAGE: &str = "opf.manifest_item.references_package";
+const ITEM_IS_MIMETYPE: &str = "opf.manifest.mimetype_listed";
+const ITEM_IN_META_INF: &str = "ocf.meta_inf.publication_resource";
+
 /// `OPF-099`, `SPEC-006`, `PKG-025`: the manifest declares the package
 /// document, `mimetype`, or a file in `META-INF/`. The `<item>` is deleted
 /// where nothing names it; the file stays. See `docs/FIXERS.md`.
@@ -11767,14 +11793,14 @@ fn reserved_manifest_items(report: &Report, ws: &Workspace) -> Vec<ProposedFix> 
     };
     let mut targets: BTreeMap<String, Reserved> = BTreeMap::new();
     for m in &report.messages {
-        match (m.id, m.rule) {
-            ("OPF-099", None) => {
+        match m.rule {
+            Some(ITEM_IS_PACKAGE) => {
                 targets.insert(opf_path.clone(), Reserved::PackageDocument);
             }
-            ("SPEC-006", None) => {
+            Some(ITEM_IS_MIMETYPE) => {
                 targets.insert("mimetype".to_string(), Reserved::Mimetype);
             }
-            ("PKG-025", None) => {
+            Some(ITEM_IN_META_INF) => {
                 if let Some(file) = m.location.as_deref() {
                     targets.insert(file.to_string(), Reserved::MetaInf);
                 }
@@ -11792,28 +11818,28 @@ fn reserved_manifest_items(report: &Report, ws: &Workspace) -> Vec<ProposedFix> 
     let Some(drops) = reserved_item_drops(&opf, &opf_path, &keys) else {
         return Vec::new();
     };
-    let mut by_kind: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let mut by_kind: BTreeMap<(&'static str, &'static str), Vec<String>> = BTreeMap::new();
     for (_, target) in &drops {
         if any_entry_references(ws, target, &opf_path) {
             continue;
         }
         let id = match targets[target] {
-            Reserved::PackageDocument => "OPF-099",
-            Reserved::Mimetype => "SPEC-006",
-            Reserved::MetaInf => "PKG-025",
+            Reserved::PackageDocument => ("OPF-099", ITEM_IS_PACKAGE),
+            Reserved::Mimetype => ("SPEC-006", ITEM_IS_MIMETYPE),
+            Reserved::MetaInf => ("PKG-025", ITEM_IN_META_INF),
         };
         by_kind.entry(id).or_default().push(target.clone());
     }
     by_kind
         .into_iter()
-        .map(|(id, files)| {
+        .map(|((id, rule), files)| {
             let apply_path = opf_path.clone();
             let apply_targets: BTreeSet<String> = files.iter().cloned().collect();
             ProposedFix {
                 fix_id: "fix.reserved_manifest_item",
                 addresses_id: id.to_string(),
-                addresses_rule: None,
-                addresses_severity: addressed_severity(report, id, None),
+                addresses_rule: Some(rule),
+                addresses_severity: addressed_severity(report, id, Some(rule)),
                 tier: Tier::AutoSafe,
                 title: format!(
                     "Drop the manifest item for {}, which is not a publication resource",
@@ -12085,6 +12111,9 @@ fn language_tag_separator(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     }]
 }
 
+/// [`empty_directories`]'s rule (`PKG-014`).
+const EMPTY_DIRECTORY: &str = "ocf.container.empty_directory";
+
 /// `PKG-014`: a directory entry in the ZIP with nothing inside it
 /// (`OEBPS/fonts/`, `OEBPS/images/` — left behind when a tool moved the files
 /// and kept the folders). The repair leaves the entry out of the archive.
@@ -12105,7 +12134,7 @@ fn empty_directories(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     let reported: BTreeSet<String> = report
         .messages
         .iter()
-        .filter(|m| m.id == "PKG-014")
+        .filter(|m| m.rule == Some(EMPTY_DIRECTORY))
         .filter_map(|m| m.location.clone())
         .collect();
     if reported.is_empty() {
@@ -12147,8 +12176,8 @@ fn empty_directories(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     vec![ProposedFix {
         fix_id: "fix.empty_directory",
         addresses_id: "PKG-014".to_string(),
-        addresses_rule: None,
-        addresses_severity: addressed_severity(report, "PKG-014", None),
+        addresses_rule: Some(EMPTY_DIRECTORY),
+        addresses_severity: addressed_severity(report, "PKG-014", Some(EMPTY_DIRECTORY)),
         tier: Tier::AutoSafe,
         title: format!(
             "Drop {n} empty directory entr{} from the container",
@@ -14120,12 +14149,9 @@ mod tests {
 
     // ---- fix.mimetype_packaging: PKG-005 ------------------------------
 
-    fn id_only(id: &'static str) -> Report {
+    fn one_finding(id: &'static str, rule: &'static str) -> Report {
         let mut r = Report::default();
-        r.messages.push(epubveri::report::Message {
-            rule: None,
-            ..fixture(id, "unused")
-        });
+        r.messages.push(fixture(id, rule));
         r
     }
 
@@ -14134,7 +14160,7 @@ mod tests {
     #[test]
     fn a_mimetype_extra_field_is_proposed_on_its_own() {
         let ws = container(&[("META-INF/container.xml", "<container/>")]);
-        let fixes = mimetype_packaging(&id_only("PKG-005"), &ws);
+        let fixes = mimetype_packaging(&one_finding("PKG-005", MIMETYPE_EXTRA_FIELD), &ws);
         assert_eq!(fixes.len(), 1);
         assert_eq!(fixes[0].addresses_id, "PKG-005");
         assert!(fixes[0].title.contains("extra field"), "{}", fixes[0].title);
@@ -14144,8 +14170,9 @@ mod tests {
     #[test]
     fn a_misplaced_mimetype_with_an_extra_field_is_one_fix() {
         let ws = container(&[("META-INF/container.xml", "<container/>")]);
-        let mut r = id_only("PKG-005");
-        r.messages.extend(id_only("PKG-006").messages);
+        let mut r = one_finding("PKG-005", MIMETYPE_EXTRA_FIELD);
+        r.messages
+            .extend(one_finding("PKG-006", MIMETYPE_NOT_FIRST).messages);
         let fixes = mimetype_packaging(&r, &ws);
         assert_eq!(fixes.len(), 1);
         assert_eq!(fixes[0].addresses_id, "PKG-006");
@@ -14248,7 +14275,7 @@ mod tests {
                 .any(|(id, _)| id.starts_with("PKG-"))
         );
         assert!(mimetype_packaging(&ws.detect().unwrap(), &ws).is_empty());
-        let mut r = id_only("PKG-007");
+        let mut r = one_finding("PKG-007", "unused");
         r.messages[0].rule = Some("ocf.mimetype.wrong_content");
         assert!(mimetype_packaging(&r, &ws).is_empty());
     }
@@ -14258,18 +14285,18 @@ mod tests {
     #[test]
     fn mimetype_packaging_names_the_largest_change() {
         let ws = container(&[("META-INF/container.xml", "<container/>")]);
-        let mut r = id_only("PKG-005");
-        let mut c = id_only("PKG-007");
-        c.messages[0].rule = Some(MIMETYPE_NOT_STORED);
+        let mut r = one_finding("PKG-005", MIMETYPE_EXTRA_FIELD);
+        let c = one_finding("PKG-007", MIMETYPE_NOT_STORED);
         r.messages.extend(c.messages);
         let fixes = mimetype_packaging(&r, &ws);
         assert_eq!(fixes.len(), 1);
         assert_eq!(fixes[0].addresses_id, "PKG-007");
-        r.messages.extend(id_only("PKG-006").messages);
+        r.messages
+            .extend(one_finding("PKG-006", MIMETYPE_NOT_FIRST).messages);
         let fixes = mimetype_packaging(&r, &ws);
         assert_eq!(fixes.len(), 1);
         assert_eq!(fixes[0].addresses_id, "PKG-006");
-        assert_eq!(fixes[0].addresses_rule, None);
+        assert_eq!(fixes[0].addresses_rule, Some(MIMETYPE_NOT_FIRST));
     }
 
     // ---- fix.mimetype_content ----------------------------------------
@@ -14378,7 +14405,7 @@ mod tests {
     #[test]
     fn mimetype_content_reads_only_its_rule() {
         let ws = mimetype_book(zip::CompressionMethod::Stored, b"application/epub+zip\n");
-        let mut r = id_only("PKG-007");
+        let mut r = one_finding("PKG-007", "unused");
         r.messages[0].rule = Some(MIMETYPE_NOT_STORED);
         assert!(mimetype_content(&r, &ws).is_empty());
         r.messages[0].rule = Some(MIMETYPE_WRONG_CONTENT);
@@ -14436,7 +14463,10 @@ mod tests {
     #[test]
     fn fxl_book_is_a_clean_fixture() {
         assert_eq!(finding_keys(&fxl_book(FXL_VIEWPORT)), []);
-        assert_eq!(finding_keys(&fxl_book("")), [("HTM-046", None)]);
+        assert_eq!(
+            finding_keys(&fxl_book("")),
+            [("HTM-046", Some(VIEWPORT_MISSING_META))]
+        );
     }
 
     /// Each other case, padded or not, through the real detector: only the
@@ -14448,7 +14478,11 @@ mod tests {
             let mut ws = fxl_book(&head);
             let before = ws.get_text("c.xhtml").unwrap();
             let report = ws.detect().unwrap();
-            assert_eq!(finding_keys(&ws), [("HTM-046", None)], "{name}");
+            assert_eq!(
+                finding_keys(&ws),
+                [("HTM-046", Some(VIEWPORT_MISSING_META))],
+                "{name}"
+            );
             let fixes = viewport_name_case(&report, &ws);
             assert_eq!(fixes.len(), 1, "{name}");
             assert_eq!(fixes[0].tier, Tier::AutoSafe);
@@ -14505,7 +14539,7 @@ mod tests {
         assert!(viewport_name_span(&fxl_book(&both).get_text("c.xhtml").unwrap()).is_none());
     }
 
-    /// Only `HTM-046` without a rule or with its own key is read, and only where it is located.
+    /// Only `HTM-046` with its own key is read, and only where it is located.
     #[test]
     fn viewport_name_case_reads_only_its_finding() {
         let head = FXL_VIEWPORT.replace(r#"name="viewport""#, r#"name="Viewport""#);
@@ -14514,13 +14548,12 @@ mod tests {
         assert_eq!(viewport_name_case(&r, &ws).len(), 1);
         r.messages[0].rule = Some("htm.other");
         assert!(viewport_name_case(&r, &ws).is_empty());
-        // The key epubveri will send; the proposal then names it.
-        r.messages[0].rule = Some("layout.viewport.missing_meta");
+        // The proposal carries the finding's own severity.
+        r.messages[0].rule = Some(VIEWPORT_MISSING_META);
         r.messages[0].severity = Severity::Warning;
         let fixes = viewport_name_case(&r, &ws);
         assert_eq!(fixes[0].addresses_rule, r.messages[0].rule);
         assert_eq!(fixes[0].addresses_severity, r.messages[0].severity);
-        r.messages[0].rule = None;
         r.messages[0].location = Some("nav.xhtml".to_string());
         assert!(viewport_name_case(&r, &ws).is_empty());
     }
@@ -14569,7 +14602,7 @@ mod tests {
                     "fix.charset_label",
                     Tier::AutoSafe,
                     "CSS-004".to_string(),
-                    None
+                    Some(CSS_CHARSET_NOT_UTF)
                 )],
                 "{label}"
             );
@@ -14581,8 +14614,8 @@ mod tests {
             );
             assert_eq!(finding_keys(&ws), baseline, "{label}");
         }
-        // Through `plan`, first, and only `CSS-004` without a rule or with one
-        // of its own keys is read.
+        // Through `plan`, first, and only `CSS-004` with one of its own keys
+        // is read.
         let ws = with_entry(&plain_book(), "s.css", b"@charset \"latin1\";\np {}");
         let mut report = ws.detect().unwrap();
         assert_eq!(
@@ -14640,7 +14673,7 @@ mod tests {
             let why = String::from_utf8_lossy(css).into_owned();
             let ws = with_entry(&plain_book(), "s.css", css);
             assert!(
-                finding_keys(&ws).contains(&("CSS-004", None)),
+                finding_keys(&ws).contains(&("CSS-004", Some(CSS_CHARSET_NOT_UTF))),
                 "{why}: the fixture must carry the finding"
             );
             assert_eq!(charset_plan(&ws), [], "{why}");
@@ -15022,6 +15055,111 @@ mod tests {
             m.violation_kind = Some(ViolationKind::AttributeNotAllowed);
         }
         assert!(fixed_version_attributes(&r, &ws).is_empty());
+    }
+
+    /// `ws` written again by the zip crate: `mimetype` last, or first with an
+    /// extra field, or followed by an empty directory.
+    fn repacked(ws: &Workspace, how: &str) -> Workspace {
+        use std::io::{Read, Write};
+        let src = ws.serialize().unwrap();
+        let mut a = zip::ZipArchive::new(std::io::Cursor::new(src)).unwrap();
+        let mut entries = Vec::new();
+        for i in 0..a.len() {
+            let mut e = a.by_index(i).unwrap();
+            let mut body = Vec::new();
+            e.read_to_end(&mut body).unwrap();
+            entries.push((e.name().unwrap().to_string(), body));
+        }
+        assert_eq!(entries[0].0, "mimetype");
+        if how == "last" {
+            entries.rotate_left(1);
+        }
+        let mut buf = Vec::new();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        for (name, body) in entries {
+            let mut opts = zip::write::FullFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            if how == "extra" && name == "mimetype" {
+                opts.add_extra_field(0x5455, [1u8, 0, 0, 0, 0], false)
+                    .unwrap();
+            }
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(&body).unwrap();
+        }
+        if how == "directory" {
+            zip.add_directory("fonts/", zip::write::SimpleFileOptions::default())
+                .unwrap();
+        }
+        zip.finish().unwrap();
+        Workspace::load(&buf).unwrap()
+    }
+
+    /// Five fixers whose other tests build their report by hand. Here the
+    /// finding comes from the real detector, so a key epubveri renames fails
+    /// this test instead of switching the fixer off.
+    #[test]
+    fn the_findings_read_by_key_are_the_ones_epubveri_sends() {
+        let clean = ncx_book(NCX_ROOT);
+        let ncx = clean.get_text("toc.ncx").unwrap();
+        let wrong_uid = ncx.replace(r#"content="x""#, r#"content="y""#);
+        assert_ne!(ncx, wrong_uid);
+        for (ws, fix, id, rule, severity) in [
+            (
+                with_entry(&clean, "toc.ncx", wrong_uid.as_bytes()),
+                "fix.ncx_dtb_uid",
+                "NCX-001",
+                NCX_UID_MISMATCH,
+                Severity::Error,
+            ),
+            (
+                ncx_book_opf("</metadata>", "<dc:date></dc:date></metadata>"),
+                "fix.empty_dc_date",
+                "OPF-054",
+                DC_DATE_INVALID,
+                Severity::Error,
+            ),
+            (
+                repacked(&clean, "directory"),
+                "fix.empty_directory",
+                "PKG-014",
+                EMPTY_DIRECTORY,
+                Severity::Warning,
+            ),
+            (
+                repacked(&clean, "last"),
+                "fix.mimetype_packaging",
+                "PKG-006",
+                MIMETYPE_NOT_FIRST,
+                Severity::Error,
+            ),
+            (
+                repacked(&clean, "extra"),
+                "fix.mimetype_packaging",
+                "PKG-005",
+                MIMETYPE_EXTRA_FIELD,
+                Severity::Error,
+            ),
+        ] {
+            let mut ws = ws;
+            let report = ws.detect().unwrap();
+            let fixes = plan(&report, &ws, crate::Goal::Valid);
+            let got: Vec<_> = fixes
+                .iter()
+                .map(|f| {
+                    (
+                        f.fix_id,
+                        f.addresses_id.as_str(),
+                        f.addresses_rule,
+                        f.addresses_severity,
+                    )
+                })
+                .collect();
+            assert_eq!(got, [(fix, id, Some(rule), severity)]);
+            for f in fixes {
+                f.apply(&mut ws);
+            }
+            assert_eq!(finding_keys(&ws), [], "{id}");
+        }
     }
 
     // ---- fix.spine_toc -----------------------------------------------
@@ -15415,8 +15553,8 @@ mod tests {
     fn pkg014(dirs: &[&str]) -> Report {
         let mut r = Report::default();
         for d in dirs {
-            let mut m = fixture("PKG-014", "unused");
-            m.rule = None;
+            let mut m = fixture("PKG-014", EMPTY_DIRECTORY);
+            m.severity = Severity::Warning;
             m.location = Some(d.to_string());
             r.messages.push(m);
         }
@@ -15435,6 +15573,8 @@ mod tests {
         assert_eq!(fixes.len(), 1);
         let paths: Vec<_> = fixes[0].preview.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(paths, ["OEBPS/fonts/", "OEBPS/images/"]);
+        assert_eq!(fixes[0].addresses_rule, Some(EMPTY_DIRECTORY));
+        assert_eq!(fixes[0].addresses_severity, Severity::Warning);
     }
 
     /// A reported name that holds something is not empty, whatever the finding
@@ -19470,13 +19610,8 @@ mod tests {
             1,
             "the fixture must carry the finding"
         );
-        // Under the key epubveri will send, the proposal names it and keeps the
-        // finding's own severity, a warning.
-        let mut keyed = ws.detect().unwrap();
-        for m in keyed.messages.iter_mut().filter(|m| m.id == "OPF-035") {
-            m.rule = Some("opf.manifest_item.text_html_media_type");
-        }
-        let fixes = html_media_type(&keyed, &ws);
+        // The proposal names the finding's rule and its severity, a warning.
+        let fixes = html_media_type(&ws.detect().unwrap(), &ws);
         assert_eq!(
             fixes[0].addresses_rule,
             Some("opf.manifest_item.text_html_media_type")
