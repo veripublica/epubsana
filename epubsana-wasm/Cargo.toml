@@ -4,7 +4,7 @@ version = "0.49.0"
 edition = "2024"
 rust-version = "1.95"
 description = "WebAssembly bindings for epubsana — repair EPUB defects in the browser, no upload."
-license = "AGPL-3.0-only OR LicenseRef-veripublica-Commercial"
+license = "AGPL-3.0-only"
 # npm's canonical repository.url form (git+….git). This crate isn't published to
 # crates.io (publish = false); its only consumer is wasm-pack → the generated
 # npm package under the @veripublica scope.

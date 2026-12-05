@@ -284,7 +284,7 @@ fails otherwise.
 
 ## Contributing and licence
 
-`AGPL-3.0-only OR LicenseRef-veripublica-Commercial`; `LICENSING-FAQ.md` explains
-which applies to what. The books you repair are yours. External contributions are
-not accepted yet, because the dual licence requires one copyright holder
-(`CONTRIBUTING.md`). Security reports: `SECURITY.md`.
+`AGPL-3.0-only` (until 0.49.0 also offered under a commercial licence; that
+offer has ended). `LICENSING-FAQ.md` explains what it asks of whom. The books you
+repair are yours. Pull requests are welcome under AGPL-3.0-only, with no
+contributor agreement (`CONTRIBUTING.md`). Security reports: `SECURITY.md`.

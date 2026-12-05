@@ -1,15 +1,18 @@
 # Licensing FAQ
 
 Short version: **if you are using these tools, or building something that calls
-them, you are free. The commercial license exists for one narrow case — putting
-our code inside a closed-source product you distribute, or running a modified
-version as a network service.**
+them, you are free. The AGPL asks something of you in two narrow cases: putting
+our code inside a product you distribute, or running a modified version as a
+network service.**
 
 This document explains how we read `LICENSE` and how we intend it to apply. It
 does not modify `LICENSE`; where the two ever disagree, `LICENSE` governs.
 
-Applies to `epubsana`, `epubveri` and `kepubverto` — all AGPL-3.0-only OR a
-commercial license.
+Applies to `epubsana`, `epubveri` and `kepubverto`, all AGPL-3.0-only. Until
+December 2026 they were also offered under a commercial license; that offer has
+ended (the last such versions are `epubsana` 0.49.0 and `epubveri` 0.55.0),
+and there is no other license to ask for. Earlier versions keep the terms they
+were released under.
 
 One distinction worth knowing, because it makes half of this page unnecessary
 for one of the three tools: **`epubveri` never writes to your book.** It reads
@@ -44,13 +47,14 @@ identifier mechanically derived from one already in your book. Nothing
 expressive, and nothing we would have any claim over even if the license reached
 the output, which it does not.
 
-## I sell the EPUBs I produce. Do I need a commercial license?
+## I sell the EPUBs I produce. Do I need permission?
 
 **No.** Not as a publisher, not as a retailer, not as a self-published author
 selling your own book, not as a freelancer producing files for clients.
 
-Using the tool commercially is not what the commercial license is for. See
-[Who actually needs one](#who-actually-needs-the-commercial-license) below.
+Using the tool commercially asks nothing of you. See
+[When does the AGPL ask something of me](#when-does-the-agpl-ask-something-of-me)
+below.
 
 ## Can a Sigil or calibre plugin use these tools? What license must the plugin be?
 
@@ -97,22 +101,24 @@ let users interact with **your modified version over a network**. Running an
 unmodified `epubsana` on your own machine, inside an editor, or in your own
 build pipeline is nowhere near that trigger.
 
-## Who actually needs the commercial license
+## When does the AGPL ask something of me
 
-Two situations, both about *distributing or serving our code* rather than using
-it:
+In two situations, both about *distributing or serving our code* rather than
+using it:
 
-1. **Embedding in a closed-source product you distribute** — an e-reader,
-   a retailer's ingestion pipeline, a proprietary production tool — where you do
-   not want the AGPL's source-availability obligations to reach your product.
-2. **Offering a modified version as a network service** where you do not want to
-   publish your modifications.
+1. **You distribute a product that contains our code** — an e-reader, a
+   retailer's ingestion pipeline, a production tool. Its source has to be
+   available under the AGPL.
+2. **You run a modified version as a network service.** Its users have to be
+   able to get your modified source.
 
-If you are not doing one of those, the AGPL is all you need, and it costs
+If you are not doing one of those, the AGPL asks nothing of you, and it costs
 nothing.
 
-Commercial terms: **Baris Kayadelen** — baris@kayadelen.com. See
-[`LICENSE-COMMERCIAL.md`](./LICENSE-COMMERCIAL.md).
+## Can I contribute?
+
+Yes, under AGPL-3.0-only; see [`CONTRIBUTING.md`](./CONTRIBUTING.md). You keep
+the copyright in your work, and there is nothing to sign.
 
 ## Why AGPL at all, if you are this permissive about use?
 
@@ -128,6 +134,6 @@ these tools, which is why this document exists.
 
 *Written by the copyright holder as a statement of intent and of how we read our
 own license. It is not legal advice, and it is not a substitute for reading
-`LICENSE` yourself. If you need certainty for a specific commercial arrangement,
-get it in writing from us — we would rather answer the question than have you
+`LICENSE` yourself. If you need certainty for a specific arrangement, ask us
+(baris@kayadelen.com) — we would rather answer the question than have you
 guess.*

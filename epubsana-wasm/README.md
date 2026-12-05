@@ -82,4 +82,4 @@ The returned types ship with a real generated `.d.ts` (via `tsify`).
 
 ## License
 
-Dual-licensed **AGPL-3.0-only OR a commercial license**, same as epubsana.
+**AGPL-3.0-only**, same as epubsana. Until 0.49.0 it was also offered under a commercial license; that offer has ended.
