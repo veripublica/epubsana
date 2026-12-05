@@ -8,6 +8,15 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Changed
+
+- `fix.content_url_spaces` also percent-encodes the characters a URL does not
+  allow in the path of a link or image reference, such as the brackets in
+  `<a href="notes[1].htm">`. The encoded URL names the same file. A fragment,
+  a query, a backslash and a `%` that starts no escape are left as they are. Reported by VirInvictus on #10.
+
 ## [0.49.0] - 2026-12-04
 
 ### Added

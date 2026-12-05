@@ -2250,9 +2250,13 @@ fn content_url_spaces(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
             .take(6)
             .map(|v| Change {
                 path: doc.clone(),
-                note: format!("encode \"{v}\" → \"{}\"", encode_interior_spaces(v)),
+                note: format!("encode \"{v}\" → \"{}\"", encode_url_disallowed(v)),
             })
             .collect();
+        // Every encoded value is spaces only, or some is more than that.
+        let spaces_only = distinct
+            .iter()
+            .all(|v| encode_url_disallowed(v) == encode_interior_spaces(v));
         let doc_for_apply = doc.clone();
 
         fixes.push(ProposedFix {
@@ -2266,14 +2270,20 @@ fn content_url_spaces(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
             ),
             tier: Tier::AutoSafe,
             title: format!(
-                "Percent-encode {n} URL{} containing spaces in {doc}",
-                if n == 1 { "" } else { "s" }
+                "Percent-encode {n} URL{} containing {} in {doc}",
+                if n == 1 { "" } else { "s" },
+                if spaces_only {
+                    "spaces"
+                } else {
+                    "characters URLs do not allow"
+                }
             ),
             rationale: "A link or image reference is a URL, and a raw space is not a legal URL \
-                 character. Each space inside it becomes `%20`, which resolves to the very same \
-                 file — no file in the book is renamed. Only the reported references are \
-                 encoded, nothing else in them is touched, and one the validator would still \
-                 reject is left out."
+                 character, nor is a `[`, `]`, `{`, `}`, `|`, `^`, `` ` ``, `\"`, `<` or `>`. \
+                 Each space inside it becomes `%20`, and each of the others in its path its own \
+                 `%XX`, which resolves to the very same file — no file in the book is renamed. \
+                 Only the reported references are encoded, nothing else in them is touched, and \
+                 one the validator would still reject is left out."
                 .to_string(),
             preview,
             apply_fn: Box::new(move |ws: &mut Workspace| {
@@ -2322,9 +2332,37 @@ fn encode_interior_spaces(value: &str) -> String {
     )
 }
 
+/// `value` as [`encode_interior_spaces`] gives it, and in its path (before the
+/// first `?` or `#`, between the first and last non-space character) each ASCII
+/// character that is not a URL code point and has one reading as its `%XX`:
+/// `"`, `<`, `>`, `[`, `]`, `^`, `` ` ``, `{`, `|` and `}`. A backslash, a stray `%`, a control character and
+/// anything in the fragment or query are left alone (`docs/FIXERS.md`, RSC-020,
+/// widened 2026-12-05); the trial then declines a URL they keep invalid.
+fn encode_url_disallowed(value: &str) -> String {
+    let spaced = encode_interior_spaces(value);
+    let is_edge = |c: char| c <= ' ';
+    let start = spaced.len() - spaced.trim_start_matches(is_edge).len();
+    let end = spaced.trim_end_matches(is_edge).len().max(start);
+    let path_end = spaced[start..end]
+        .find(['?', '#'])
+        .map_or(end, |i| start + i);
+    let mut out = String::with_capacity(spaced.len());
+    out.push_str(&spaced[..start]);
+    for c in spaced[start..path_end].chars() {
+        if matches!(c, '"' | '<' | '>' | '[' | ']' | '^' | '`' | '{' | '|' | '}') {
+            out.push_str(&format!("%{:02X}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push_str(&spaced[path_end..]);
+    out
+}
+
 /// The encodings for every reported `(element path, value)`: on that element,
 /// the one attribute whose value is exactly the reported one, spelled in the
-/// file exactly so, with an interior space. `None` (decline) if the document
+/// file exactly so, with an interior space or a character
+/// [`encode_url_disallowed`] encodes. `None` (decline) if the document
 /// doesn't parse.
 fn plan_url_space_encoding(
     text: &str,
@@ -2341,9 +2379,9 @@ fn plan_url_space_encoding(
             continue;
         };
         for value in values {
-            // A value with no interior space comes back unchanged, and the
+            // A value with nothing to encode comes back unchanged, and the
             // trial declines it like any other URL the detector still reports.
-            let encoded = encode_interior_spaces(value);
+            let encoded = encode_url_disallowed(value);
             let mut carriers = node.attributes().filter(|a| a.value() == value);
             let (Some(attr), None) = (carriers.next(), carriers.next()) else {
                 continue; // none, or two attributes: which is the URL is a guess
@@ -19158,12 +19196,13 @@ mod tests {
                 r#"<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier><dc:title>t</dc:title><dc:language>en</dc:language></metadata>
-  <manifest><item href="c.xhtml" id="c" media-type="application/xhtml+xml"/><item href="i/a%20b.png" id="i" media-type="image/png"/></manifest>
+  <manifest><item href="c.xhtml" id="c" media-type="application/xhtml+xml"/><item href="i/a%20b.png" id="i" media-type="image/png"/><item href="i/n%5B1%5D.png" id="n" media-type="image/png"/></manifest>
   <spine><itemref idref="c"/></spine>
 </package>"#,
             ),
             ("c.xhtml", &chapter),
             ("i/a b.png", "\u{89}PNG\r\n\u{1a}\n"),
+            ("i/n[1].png", "\u{89}PNG\r\n\u{1a}\n"),
         ])
     }
 
@@ -19221,6 +19260,46 @@ mod tests {
         assert_eq!(encode_interior_spaces("\ta b\n"), "\ta%20b\n");
         assert_eq!(encode_interior_spaces("  "), "  ");
         assert_eq!(encode_interior_spaces("ab"), "ab");
+    }
+
+    /// Brandon's case on epubsana#10: brackets in the path of a reference to a
+    /// file that has them. Encoded, the URL names the same entry.
+    #[test]
+    fn brackets_in_the_path_are_encoded() {
+        let out = url_spaces_fix(r#"<img alt="x" src="i/n[1].png"/>"#).expect("proposed");
+        assert!(out.contains(r#"src="i/n%5B1%5D.png""#), "{out}");
+        let ws = url_book(r#"<img alt="x" src="i/n[1].png"/>"#);
+        let fix = content_url_spaces(&ws.detect().unwrap(), &ws).remove(0);
+        assert!(
+            fix.title.contains("characters URLs do not allow"),
+            "{}",
+            fix.title
+        );
+        let ws = url_book(r#"<img alt="x" src="i/a b.png"/>"#);
+        let fix = content_url_spaces(&ws.detect().unwrap(), &ws).remove(0);
+        assert!(fix.title.contains("containing spaces"), "{}", fix.title);
+    }
+
+    /// Only the path is encoded: a bracket in the fragment stays, the trial
+    /// still reports the URL, and the fixer declines.
+    #[test]
+    fn a_bracket_in_the_fragment_declines() {
+        assert!(url_spaces_fix(r#"<p id="a[1]">x</p><a href="c.xhtml#a[1]">x</a>"#).is_none());
+    }
+
+    #[test]
+    fn the_path_ends_at_the_query_or_fragment() {
+        assert_eq!(encode_url_disallowed("n[1].htm#a[1]"), "n%5B1%5D.htm#a[1]");
+        assert_eq!(
+            encode_url_disallowed("n{1}.htm?q=[1]"),
+            "n%7B1%7D.htm?q=[1]"
+        );
+        assert_eq!(
+            encode_url_disallowed(r#" a|b^c`d"e<f>g b "#),
+            " a%7Cb%5Ec%60d%22e%3Cf%3Eg%20b "
+        );
+        assert_eq!(encode_url_disallowed(r"a\b%zz.htm"), r"a\b%zz.htm");
+        assert_eq!(encode_url_disallowed("a b#c d"), "a%20b#c%20d");
     }
 
     /// A backslash after the space: the message names only the space, the

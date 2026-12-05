@@ -32,7 +32,7 @@ grows one carefully-argued entry at a time.
 | `RSC-005` | `opf.content_document.schema_violation` (`incomplete_content`, `params` = `["head", "title"]`) | ConfirmNeeded | An XHTML `<head>` has no `<title>` at all | [Add one, from the same three sources](#rsc-005--a-head-with-no-title) |
 | `RSC-020` | `opf.manifest_item.unencoded_space_in_href` | AutoSafe | A manifest `href` contains a raw space | [Percent-encode the space as `%20`](#rsc-020--unencoded-space-in-a-manifest-href) |
 | `RSC-020` | `opf.ncx.content_src_unencoded_space` | AutoSafe | An NCX `<content src>` contains a raw space | [Percent-encode the space as `%20`](#rsc-020--unencoded-space-in-an-ncx-content-src) |
-| `RSC-020` | `opf.content_document.malformed_relative_url` (a space) | AutoSafe | A link or image reference in a content document contains a raw space | [Percent-encode the space, where the validator then accepts the URL](#rsc-020--unencoded-space-in-a-content-documents-url) |
+| `RSC-020` | `opf.content_document.malformed_relative_url` (a space, or a character URLs do not allow in the path) | AutoSafe | A link or image reference in a content document contains a raw space, or `[`, `]`, `{`, `}` and the like in its path | [Percent-encode the character, where the validator then accepts the URL](#rsc-020--unencoded-space-in-a-content-documents-url) |
 | `RSC-020` | `opf.content_document.malformed_absolute_url` (an email address) | ConfirmNeeded | A link is `http://name%40domain` and its text is `name@domain` | [Point it at `mailto:name@domain`](#rsc-020--an-email-address-written-as-a-web-address) |
 | `CSS-001` | `css.property.direction_or_bidi` | ConfirmNeeded | A stylesheet says `direction: ltr` in an EPUB 3 book where nothing can set another direction | [Delete the declaration](#css-001--direction-ltr-where-nothing-sets-another-direction) |
 | `OPF-014` | `opf.content_document.property_used_undeclared` | AutoSafe | A content document uses a feature its manifest item doesn't declare | [Add the token to that item's `properties`](#opf-014--undeclared-content-property) |
@@ -529,7 +529,42 @@ upgraded copies, all 135 in 7 books repaired, no count rose, none reverted,
 and 5 books now validate. No case on the shelf exercises a decline: every
 reported URL's only defect was the space, and no element carried the value
 twice.
- — undeclared content property
+
+**Widened 2026-12-05: a character URLs do not allow, in the path.** Brandon
+(bindery-cli) found the case on epubsana#10: `<a href="notes[1].htm">` where the
+container holds `notes[1].htm`. epubveri 0.55.0 and epubcheck 5.4.0 report
+RSC-020 (`"[" is not allowed in it`) and RSC-005 on the `href`; 0.49.0 proposed
+nothing. Before the first `?` or `#` of the value (and between its first and last
+non-space character), each of `"` `<` `>` `[` `]` `^` `` ` `` `{` `|` `}` is now
+encoded too, as its `%XX`. None is a URL code point (WHATWG URL), and each has
+exactly one spelling that is: its percent-encoding. OCF resolves a reference to
+a container entry by percent-decoding it, so the encoded URL names the very same
+file, as `%20` does for a space. The fix id stays `fix.content_url_spaces`
+(renaming an id breaks a consumer's list); its title says which it encodes.
+
+Left out, each because it has more than one reading:
+
+- **The fragment and the query.** A fragment is matched against an `id`, and
+  whether a reader compares it before or after percent-decoding is not one rule
+  (HTML tries both); an encoded `#a[1]` might stop reaching `id="a[1]"`. The
+  trial then still reports the URL, and it is declined. (A space keeps its
+  earlier treatment everywhere in the value: no shelf case, unchanged since
+  0.30.0.)
+- **A backslash.** The URL parser turns it into `/` under a special scheme and
+  keeps it otherwise, and the base of a container entry is the reading system's.
+- **A `%` not followed by two hex digits.** It is either a literal `%` (`%25`)
+  or a typo of an escape; the file name may settle it, but that is a different
+  fixer.
+- **A control character, `#` inside a fragment, non-ASCII.** Non-ASCII is a URL
+  code point and never reported; the others are not ours to guess.
+
+Measured 2026-12-05: none of these characters is in any of the shelf's
+relative URLs (575 books; all 6 findings in 3 books are spaces), so the widening
+changes no shelf book; it is verified on Brandon's book and the unit tests.
+
+---
+
+## OPF-014 — undeclared content property
 
 **Finding.** `opf.content_document.property_used_undeclared`. A content document
 uses a feature — `scripted`, `svg`, `remote-resources`, or `switch` — that its
