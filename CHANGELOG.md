@@ -10,6 +10,23 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
 ## [Unreleased]
 
+### Added
+
+Three repairs for what a book gains when it is upgraded from EPUB 2 to EPUB 3
+(epublift's note of 2026-12-04):
+
+- `fix.is_attribute` deletes an `is` attribute whose value cannot be a custom
+  element name, such as `is="s16"`. Such a name can never be defined, so the
+  attribute never takes effect. It declines a book whose CSS reads the
+  attribute and a document with a script. Applied without a question under
+  `--auto-safe`.
+- `fix.xsi_schema_location` deletes `xsi:schemaLocation`, a hint for XML Schema
+  validators that no reader uses, in a namespace EPUB 3 reserves. Applied
+  without a question under `--auto-safe`.
+- `fix.url_host_trailing_dot` deletes the dot that ends a web link's host,
+  usually the sentence's full stop (`http://www.example.org.`). The host is the
+  same without it. It asks first.
+
 ### Changed
 
 - epubsana is licensed under AGPL-3.0-only alone. Versions up to 0.49.0 were
@@ -21,6 +38,14 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 - Requires epubveri 0.56.0 and styloria 0.24. Neither changes a repair: on the
   books we measure on, the findings, the fixes and the repaired files are the
   same as with epubveri 0.55.0.
+- `fix.email_as_http_url` also takes an address written as a user name before
+  the host, `http://info@example.com`, which EPUB 3 reports, when the link's text
+  is that address. A browser opens such a link as the web site, so the proposal
+  says so before it asks.
+- `fix.css_direction_ltr` also deletes `direction: inherit`, `initial` and
+  `unset`, which are `ltr` in a book where nothing sets another direction, and
+  repairs a `style` attribute as well as a stylesheet. An attribute left empty
+  stays as `style=""`.
 - `fix.content_url_spaces` also percent-encodes the characters a URL does not
   allow in the path of a link or image reference, such as the brackets in
   `<a href="notes[1].htm">`. The encoded URL names the same file. A fragment,

@@ -33,8 +33,9 @@ grows one carefully-argued entry at a time.
 | `RSC-020` | `opf.manifest_item.unencoded_space_in_href` | AutoSafe | A manifest `href` contains a raw space | [Percent-encode the space as `%20`](#rsc-020--unencoded-space-in-a-manifest-href) |
 | `RSC-020` | `opf.ncx.content_src_unencoded_space` | AutoSafe | An NCX `<content src>` contains a raw space | [Percent-encode the space as `%20`](#rsc-020--unencoded-space-in-an-ncx-content-src) |
 | `RSC-020` | `opf.content_document.malformed_relative_url` (a space, or a character URLs do not allow in the path) | AutoSafe | A link or image reference in a content document contains a raw space, or `[`, `]`, `{`, `}` and the like in its path | [Percent-encode the character, where the validator then accepts the URL](#rsc-020--unencoded-space-in-a-content-documents-url) |
-| `RSC-020` | `opf.content_document.malformed_absolute_url` (an email address) | ConfirmNeeded | A link is `http://name%40domain` and its text is `name@domain` | [Point it at `mailto:name@domain`](#rsc-020--an-email-address-written-as-a-web-address) |
-| `CSS-001` | `css.property.direction_or_bidi` | ConfirmNeeded | A stylesheet says `direction: ltr` in an EPUB 3 book where nothing can set another direction | [Delete the declaration](#css-001--direction-ltr-where-nothing-sets-another-direction) |
+| `RSC-020` | `opf.content_document.malformed_absolute_url` (an email address) | ConfirmNeeded | A link is `http://name%40domain` or `http://name@domain` and its text is `name@domain` | [Point it at `mailto:name@domain`](#rsc-020--an-email-address-written-as-a-web-address) |
+| `RSC-020` | `opf.content_document.malformed_absolute_url` (a host ending in a dot) | ConfirmNeeded | A web link's host ends with the sentence's full stop (`http://www.example.org.`) | [Drop that dot from the `href`](#rsc-020--a-web-address-whose-host-ends-with-a-dot) |
+| `CSS-001` | `css.property.direction_or_bidi` | ConfirmNeeded | A stylesheet, `<style>` or `style` attribute says `direction: ltr` (or `inherit`, `initial`, `unset`) in an EPUB 3 book where nothing can set another direction | [Delete the declaration](#css-001--direction-ltr-where-nothing-sets-another-direction) |
 | `OPF-014` | `opf.content_document.property_used_undeclared` | AutoSafe | A content document uses a feature its manifest item doesn't declare | [Add the token to that item's `properties`](#opf-014--undeclared-content-property) |
 | `PKG-006` / `PKG-007` / `PKG-005` | `ocf.mimetype.not_first_entry` / `ocf.mimetype.not_stored_uncompressed` / `ocf.mimetype.extra_field` | AutoSafe | The `mimetype` entry is not first in the ZIP, is compressed, or its header carries an extra field | [Re-emit it first and stored, touching no content](#pkg-006--pkg-007--pkg-005--the-mimetype-entrys-packaging) |
 | `PKG-007` | `ocf.mimetype.wrong_content` | ConfirmNeeded | The `mimetype` entry names `application/epub+zip` with a BOM, surrounding whitespace or other letter case | [Write exactly `application/epub+zip`](#pkg-007--the-mimetype-entrys-content) |
@@ -91,6 +92,8 @@ grows one carefully-argued entry at a time.
 | `RSC-005` | `opf.content_document.schema_violation` (`element_not_allowed`, `params[0]` = `ul`/`ol`, inside a list) | ConfirmNeeded | A nested list sits directly in its parent list, after an `<li>`, instead of inside it | [Move it into the end of the `<li>` before it](#rsc-005--a-nested-list-sitting-directly-in-its-parent-list) |
 | `RSC-005` | `opf.content_document.schema_violation` (`element_not_allowed`, `params[0]` = `wbr`, EPUB 2) | ConfirmNeeded | A `<wbr>` line break opportunity, which EPUB 2's XHTML 1.1 does not have | [Delete it; never write a character in its place](#rsc-005--wbr-in-an-epub-2-document) |
 | `RSC-005` | `opf.content_document.schema_violation` (`attribute_not_allowed`, `target`, EPUB 2), `htm.attribute.not_for_element` (`target` on an `<a>` with no `href`) | ConfirmNeeded | `target` on a link, which names the window it opens in and which EPUB 2 does not have | [Delete the attribute; the link stays](#rsc-005--target-on-a-link) |
+| `RSC-005` | `htm.is.custom_element_name` | AutoSafe | An `is` attribute whose value cannot be a custom element name (`is="s16"`), so it can never take effect | [Delete the attribute](#rsc-005--an-is-attribute-that-names-no-custom-element) |
+| `HTM_054` | `htm.attribute.reserved_namespace` (the XML Schema instance namespace) | AutoSafe | An `xsi:schemaLocation` hint for XML Schema validators, in a namespace EPUB 3 reserves | [Delete the attribute](#htm_054--an-xml-schema-location-hint) |
 | `SPEC-009` | `opf.content_document.not_nfc`, `opf.package.not_nfc`, `svg.not_nfc` | AutoSafe | EPUB 2 text where a letter and its mark are two characters instead of one | [Write each in its NFC form, in text only](#spec-009--epub-2-text-that-is-not-in-unicode-normalization-form-c) |
 
 **A note on files that are not UTF-8.** A fixer reads a markup file as UTF-8
@@ -624,7 +627,8 @@ reports under this rule is declined.
 - **The link text, with XML whitespace trimmed, is not exactly the address.** A
   link reading "write to us", or an empty one, would make the address a guess.
 - **Anything besides the address follows the scheme:** a path, a query, a
-  fragment, a port, a raw `@`, or any percent-escape other than the one `%40`.
+  fragment, a port, a second `@`, or any percent-escape other than the one
+  `%40`.
 - **The decoded address does not hold exactly one `@`** with text on both sides.
 - **The scheme is not `http` or `https`.** `mailto:editor%40ithaki.com.tr` is
   a different case and is not reported.
@@ -643,6 +647,74 @@ proposal each, applied, none reverted, and no other line differs. After
 `repair -y`, 2 of the 3 are valid (*Ömer Seyfettin*, *Çocukluğun Soğuk
 Geceleri*); this was their last error. *Dahi Diktatör* keeps an empty
 `dc:identifier`. No reader opened the links.
+
+**Widened 2026-12-05: a raw `@`** (epublift's note of 2026-12-04). After the
+upgrade to EPUB 3, `http://info@destekyayinlari.com` is reported too: *it has a
+user name before the host*. The WHATWG URL standard parses it, as a user name
+`info` and a host, but a URL with credentials is not a valid URL string, which
+is the finding. EPUB 2 checks URLs by RFC 3986, which allows a user name, so the
+finding appears only in EPUB 3. The same rule now applies to it: the link's text
+must be exactly `info@destekyayinlari.com`, the address becomes
+`mailto:info@destekyayinlari.com`, and the trial must accept it.
+
+This shape differs from `%40` in one way, and the proposal says so: the link as
+written is not dead. A browser takes it to the web site `destekyayinlari.com`
+(and may ask for a password). The text says the link is the address, which is
+why the repair is the `mailto:` and not dropping the user name, but where the
+link goes changes more than for `%40`, and the reader decides with that in
+front of them. Still declined: `http://E-posta:%20varlikyayinlari@gmail.com`
+(its text is `E-posta: varlikyayinlari@gmail.com`, not the address alone, and
+the user name holds a `:` and an escape).
+
+Measured on the shelf upgraded by epublift (575 books: `repair -y`, then the
+epublift CLI with `--keep-images`, then `repair -y` again, 2026-12-05): 3 links
+in 3 books have this shape with the address as their text, and all 3 are
+repaired, none reverted. One of the books then has no finding in epubveri;
+epubcheck 5.4.0 accepted it before too, because it allows a user name in a URL.
+No reader opened the links.
+
+## RSC-020 — a web address whose host ends with a dot
+
+> **Written spec-first on 2026-12-05**, before the code.
+
+**Finding.** `RSC-020` / `opf.content_document.malformed_absolute_url`, EPUB 3
+(EPUB 2 checks URLs by RFC 3986, which allows the dot): *its host ends with a
+dot*. On the shelf after the upgrade
+(2026-12-05), 1 link in 1 book:
+
+    Web sitesi: <a href="http://www.eiconsortium.org.">www.eiconsortium.org.</a></p>
+
+The sentence ends with the address, and its full stop went into the `href` with
+it.
+
+**Fix** (`fix.url_host_trailing_dot`, ConfirmNeeded). Delete the one dot that
+ends the host in the `href`; nothing else in the value changes, and the link's
+text, which ends the sentence, stays. One proposal per document.
+
+**Why there is one answer.** A host with a final dot is the same DNS name
+written as fully qualified (`www.example.org.` and `www.example.org` resolve
+alike, RFC 1034 §3.1). So without the dot the link names the same host, and
+nothing else could be meant.
+
+**Why it asks first.** The address a reading system sends changes in spelling,
+and a web server could in principle answer the two names differently.
+
+**Only where the detector then accepts the URL**, the same trial as
+[`fix.content_url_spaces`](#rsc-020--unencoded-space-in-a-content-documents-url).
+
+**When it declines.**
+
+- **The scheme is not `http` or `https`**, or the URL has a user name.
+- **The host does not end with exactly one dot** (`a.org..`), or is a dot alone.
+- **The element's `href` is not `params[0]`, or is spelled differently in the
+  file.**
+- **The trial still reports the URL** (a second defect).
+- A document that will not parse, or whose reported element is not found.
+
+**Measured after building (2026-12-05).** Shelf (575 books) and
+epub-test-books (914 sets), originals: `bump_ab` against the same code without
+these four changes moves nothing. On the shelf upgraded by
+epublift: the one finding repaired, not reverted.
 
 ## PKG-006 / PKG-007 / PKG-005 — the `mimetype` entry's packaging
 
@@ -4735,8 +4807,30 @@ stylesheet holds:
 - **A file that cannot be read for this check:** a markup document or package
   that does not parse, or a stylesheet that does not decode losslessly.
 
-**It leaves alone** `direction: ltr` in a `style` attribute: there is no such
-case on the shelf, so it has not been built.
+**Widened 2026-12-05: `inherit`, `initial`, `unset`, and `style` attributes**
+(epublift's note of 2026-12-04). After the upgrade, *İnce Memed 2* reports
+`<h1 style="direction: inherit;">`. When the check above passes, nothing in the
+book gives any element a direction other than `ltr`, so every element's
+direction is `ltr` with or without any of these: `initial` is `ltr`, and
+`inherit` and `unset` (direction is inherited) take the parent's, which is
+`ltr`. So a declaration with one of these four values is deleted, and the check
+treats it like `ltr` (it does not stop the book). `revert` and `revert-layer`
+are not taken: they hand the value to another origin, and that is one more
+thing to reason about with no case to test it on.
+
+In a `style` attribute the declaration is deleted from the attribute's value
+the same way, with the whitespace before it and its `;`. When nothing is left,
+the attribute stays, empty (`style=""`): deleting it would change what an
+attribute selector `[style]` matches. The attribute's value must be spelled in
+the file exactly as it reads (no character reference in it), or that element
+is left alone.
+
+**Measured after building (2026-12-05).** Shelf (575 books) and
+epub-test-books (914 sets), originals: `bump_ab` against the same code without
+these four changes moves no shelf book and one set,
+`direction-inherit` (`p { direction: inherit; }`): the declaration goes and
+the finding with it. On the shelf upgraded by epublift, *İnce Memed 2*'s
+`<h1 style="direction: inherit;">` is repaired, not reverted.
 
 **Measured (562 books, epubveri 0.37.1, 2026-11-04, before building).** 2 books
 hold the declaration in a stylesheet (*Demirciler Çarşısı Cinayeti*, *Mutluluk*),
@@ -4798,6 +4892,108 @@ afterwards it opens it as it opens any other link.
 `target="_blank"`: 26 in 10 EPUB 2 books, 25 of them on a link to an outside
 address and one on an `<a>` with no `href`, and one in an EPUB 3 book with no
 `href`. No stylesheet in those books mentions `target`.
+
+---
+
+## RSC-005 — an `is` attribute that names no custom element
+
+> **Written spec-first on 2026-12-05**, before the code.
+
+**Finding.** `RSC-005` / `htm.is.custom_element_name`, **error**, EPUB 3:
+*value of attribute "is" is invalid*. `params` = `["is", value]`, and
+`element_path` ends in `/@is`. On the shelf after epublift's upgrade (575
+books, 2026-12-05): 3 findings in 3 books, `<p is="http://www.w3.org/1999/xhtml">`
+(2 books, a converter's namespace written into the wrong attribute) and
+`<figure is="s16">`. In EPUB 2 the attribute is reported under another rule and
+this fixer does not see it.
+
+**Fix** (`fix.is_attribute`, AutoSafe). Delete the reported `is` attribute, with
+the whitespace before it. The element, its other attributes and its content
+stay. One proposal per document.
+
+**Why there is one answer.** HTML gives `is` one meaning: it names the
+customized built-in element the element should become (HTML, *Custom
+elements*). The name
+is looked up among the custom elements a script has defined, and
+`customElements.define()` refuses any name that is not a valid custom element
+name (a lower-case letter first, a hyphen, no capitals). So a reported value can
+never be defined, and the attribute can never take effect. There is no other
+value to correct it to: what the author meant by `s16` is not knowable, and a
+namespace URI is not a name.
+
+**When it declines.** Each of these is a way the attribute is read other than
+as a custom element name:
+
+- **The CSS reads the attribute** (`[is]`, `attr(is)`). In any stylesheet of
+  the book this declines the book; in a `<style>`, that document. The check is
+  textual and over-matches (`[display]` holds `is`), which only declines.
+- **The document holds a `<script>`**: a script can read the attribute.
+- **The count of `is` attributes in the document has changed** between plan and
+  apply (picked by ordinal, as `fix.link_target` does).
+- A document that will not parse, or whose reported element is not found.
+
+**Measured after building (2026-12-05).** Shelf (575 books) and
+epub-test-books (914 sets), originals: `bump_ab` against the same code without
+these four changes moves no shelf book and one set,
+`button-is-no-hyphen` (`<button is="x">`): the attribute goes and the finding
+with it. On the shelf upgraded by epublift (`repair -y`, upgrade, `repair -y`):
+all 3 findings in 3 books repaired, none reverted.
+
+---
+
+## HTM_054 — an XML Schema location hint
+
+> **Written spec-first on 2026-12-05**, before the code.
+
+**Finding.** `HTM_054` / `htm.attribute.reserved_namespace`, **error**, EPUB 3:
+*attribute uses a reserved namespace*. EPUB 3.3, XHTML content documents,
+custom attributes: an
+attribute in a namespace whose URI contains `w3.org` or `idpf.org` is not a
+custom attribute, so it is not allowed where HTML does not define it. `params`
+= `[namespace URI]`; there is no `element_path`, only the document and a line.
+On the shelf after the upgrade (2026-12-05): 40 findings in 1 book (*Code*,
+Petzold), one per document, each on `<html>`:
+
+    <html … xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://www.w3.org/2002/06/xhtml2/ http://www.w3.org/MarkUp/SCHEMA/xhtml2.xsd" …>
+
+**Fix** (`fix.xsi_schema_location`, AutoSafe). Delete every `xsi:schemaLocation`
+and `xsi:noNamespaceSchemaLocation` attribute in the document, with the
+whitespace before each. The namespace declaration `xmlns:xsi` stays: it is not
+an attribute in that namespace, it is not reported, and removing it is no part
+of the repair. One proposal per document.
+
+**Why there is one answer.** These two attributes are hints for an XML Schema
+validator: where to find a schema (XML Schema Part 1 §4.3.2), which "may" be
+used and "may" be ignored. No browser and no reading system reads them, and
+the XHTML 2 schema the shelf's book names was never finished. Deleting a hint
+nothing follows changes nothing a reader sees; there is no value that would be
+allowed, since the namespace itself is what EPUB 3 reserves.
+
+**Without an `element_path`, by count.** The finding names the namespace, not
+the attribute. The fixer acts only when the document's attributes in the XML
+Schema instance namespace are all one of these two hints and their number equals
+the number of findings for that document and namespace, so each finding has
+exactly one attribute and each deleted attribute had a finding.
+
+**When it declines.**
+
+- **The namespace is another one** (`params[0]` is not
+  `http://www.w3.org/2001/XMLSchema-instance`).
+- **Another attribute in that namespace is in the document** (`xsi:type`,
+  `xsi:nil`): those carry meaning for a schema processor, and they are not this
+  fixer's.
+- **The count differs** from the findings.
+- **The CSS reads the attribute** (`[xsi|schemaLocation]`, `attr(…)`), in any
+  stylesheet of the book or a `<style>` of the document.
+- **The document holds a `<script>`.**
+- A document that will not parse.
+
+**Measured after building (2026-12-05).** Shelf (575 books) and
+epub-test-books (914 sets), originals: `bump_ab` against the same code without
+these four changes moves nothing: no original carries the finding.
+On the shelf upgraded by epublift: all 40 findings in *Code* repaired (one
+proposal per document), none reverted; the book keeps 189 other errors.
 
 ---
 

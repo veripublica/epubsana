@@ -93,6 +93,7 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(ncx_content_src_spaces(report, ws));
     fixes.extend(content_url_spaces(report, ws));
     fixes.extend(email_as_http_url(report, ws));
+    fixes.extend(url_host_trailing_dot(report, ws));
     fixes.extend(content_properties(report, ws));
     fixes.extend(missing_scripts(report, ws));
     fixes.extend(empty_titles(report, ws));
@@ -102,6 +103,8 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(br_clear_without_float(report, ws));
     fixes.extend(body_link_colors(report, ws));
     fixes.extend(link_target(report, ws));
+    fixes.extend(is_attribute(report, ws));
+    fixes.extend(xsi_schema_location(report, ws));
     fixes.extend(viewport_name_case(report, ws));
     fixes.extend(adept_meta_value(report, ws));
     fixes.extend(svg_attribute_case(report, ws));
@@ -193,11 +196,13 @@ pub fn handled_rules() -> &'static [&'static str] {
         "css.url.missing_resource",
         // One shape inside it: `target` on an `<a>` with no `href`.
         "htm.attribute.not_for_element",
+        "htm.attribute.reserved_namespace",
         "htm.doctype.epub2_unrecognized_public_id",
         "htm.doctype.epub3_obsolete_public_id",
         "htm.entity.missing_semicolon",
         "htm.entity.undeclared",
         "htm.epub2_dom.nested_anchor",
+        "htm.is.custom_element_name",
         "htm.obsolete_attribute",
         "layout.viewport.missing_meta",
         "navdoc.ol.empty",
@@ -2450,6 +2455,53 @@ const MALFORMED_ABSOLUTE_URL_RULE: &str = "opf.content_document.malformed_absolu
 /// Every planned rewrite is tried on a copy of the book, and one the detector
 /// still reports is declined, the pattern of [`content_url_spaces`].
 fn email_as_http_url(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let mut fixes = Vec::new();
+    for (doc, kept, preview) in absolute_url_rewrites(report, ws, plan_email_links) {
+        let n = preview.len();
+        let doc_for_apply = doc.clone();
+        fixes.push(ProposedFix {
+            fix_id: "fix.email_as_http_url",
+            addresses_id: "RSC-020".to_string(),
+            addresses_rule: Some(MALFORMED_ABSOLUTE_URL_RULE),
+            addresses_severity: addressed_severity(
+                report,
+                "RSC-020",
+                Some(MALFORMED_ABSOLUTE_URL_RULE),
+            ),
+            tier: Tier::ConfirmNeeded,
+            title: format!(
+                "Turn {n} email address{} written as a web address into mailto: links in {doc}",
+                if n == 1 { "" } else { "es" }
+            ),
+            rationale: "The link is written as a web address holding an email address, which is \
+                 not a valid URL: either the @ is percent-encoded, and the link leads nowhere, \
+                 or it is a user name before a host, and a browser would open that host's web \
+                 site. The link's own text is exactly that email address, so the link becomes a \
+                 mailto: link to it. The text does not change, but where the link goes does, so \
+                 this asks first."
+                .to_string(),
+            preview,
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some(text) = ws.get_text(&doc_for_apply)
+                    && let Some(edits) = plan_email_links(&text, &kept)
+                {
+                    ws.set_text(&doc_for_apply, apply_edits(&text, url_space_edits(edits)));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// One document's kept URL rewrites: the document, the values kept by
+/// element path, and a preview line for each.
+type UrlRewrites = (String, BTreeMap<String, BTreeSet<String>>, Vec<Change>);
+
+/// The rewrites `plan` makes to the reported `RSC-020` absolute URLs that the
+/// detector accepts once they are tried on a copy of the book, per document:
+/// the values kept (by element path) and a preview line for each. A document
+/// none of whose rewrites survives is left out.
+fn absolute_url_rewrites(report: &Report, ws: &Workspace, plan: UrlPlan) -> Vec<UrlRewrites> {
     // document -> (reported element path -> the reported values)
     let mut by_doc: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     for m in &report.messages {
@@ -2479,7 +2531,7 @@ fn email_as_http_url(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
         let Some(text) = ws.get_text(doc) else {
             continue;
         };
-        let Some(edits) = plan_email_links(&text, reported) else {
+        let Some(edits) = plan(&text, reported) else {
             continue; // won't parse: decline
         };
         if !edits.is_empty() {
@@ -2489,18 +2541,13 @@ fn email_as_http_url(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     if planned.is_empty() {
         return Vec::new();
     }
-
-    let Some(still_reported) = urls_still_reported(
-        ws,
-        &planned,
-        &by_doc,
-        MALFORMED_ABSOLUTE_URL_RULE,
-        plan_email_links,
-    ) else {
+    let Some(still_reported) =
+        urls_still_reported(ws, &planned, &by_doc, MALFORMED_ABSOLUTE_URL_RULE, plan)
+    else {
         return Vec::new();
     };
 
-    let mut fixes = Vec::new();
+    let mut out = Vec::new();
     for (doc, edits) in planned {
         let mut kept: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut preview = Vec::new();
@@ -2514,13 +2561,25 @@ fn email_as_http_url(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
             });
             kept.entry(e.path).or_default().insert(e.value);
         }
-        let n = preview.len();
-        if n == 0 {
-            continue;
+        if !preview.is_empty() {
+            out.push((doc, kept, preview));
         }
+    }
+    out
+}
+
+/// `RSC-020` / `opf.content_document.malformed_absolute_url`, where a web
+/// link's host ends with a dot: `http://www.eiconsortium.org.`, the sentence's
+/// full stop taken into the address. The dot goes; the host is the same DNS
+/// name without it. `ConfirmNeeded`: the address changes in spelling. The trial
+/// of [`content_url_spaces`] decides what is kept. See `docs/FIXERS.md`.
+fn url_host_trailing_dot(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let mut fixes = Vec::new();
+    for (doc, kept, preview) in absolute_url_rewrites(report, ws, plan_trailing_dot_links) {
+        let n = preview.len();
         let doc_for_apply = doc.clone();
         fixes.push(ProposedFix {
-            fix_id: "fix.email_as_http_url",
+            fix_id: "fix.url_host_trailing_dot",
             addresses_id: "RSC-020".to_string(),
             addresses_rule: Some(MALFORMED_ABSOLUTE_URL_RULE),
             addresses_severity: addressed_severity(
@@ -2530,18 +2589,19 @@ fn email_as_http_url(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
             ),
             tier: Tier::ConfirmNeeded,
             title: format!(
-                "Turn {n} email address{} written as a web address into mailto: links in {doc}",
-                if n == 1 { "" } else { "es" }
+                "Drop the dot ending the host of {n} web link{} in {doc}",
+                if n == 1 { "" } else { "s" }
             ),
-            rationale: "The link is written as a web address, with the @ percent-encoded, which \
-                 is not a valid URL. The link's own text is exactly that email address, so the \
-                 link becomes a mailto: link to it. The text does not change, but where the link \
-                 goes does, so this asks first."
+            rationale: "The link's host ends with a dot, usually the sentence's full stop taken \
+                 into the address, which is not a valid URL. A host with a final dot is the same \
+                 DNS name as without it, so the dot is deleted from the address. The link's text \
+                 does not change. The address is spelled differently afterwards, so this asks \
+                 first."
                 .to_string(),
             preview,
             apply_fn: Box::new(move |ws: &mut Workspace| {
                 if let Some(text) = ws.get_text(&doc_for_apply)
-                    && let Some(edits) = plan_email_links(&text, &kept)
+                    && let Some(edits) = plan_trailing_dot_links(&text, &kept)
                 {
                     ws.set_text(&doc_for_apply, apply_edits(&text, url_space_edits(edits)));
                 }
@@ -2551,16 +2611,88 @@ fn email_as_http_url(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     fixes
 }
 
-/// The address in `http://name%40domain` or `https://name%40domain`. `None`
-/// for anything else after the scheme: a path, a query, a fragment, a port, a
-/// raw `@`, another percent-escape, a second `%40`.
+/// `url` without the one dot that ends its host, for `http(s)://host.` with
+/// an optional path, query or fragment after it. `None` when there is a user
+/// name, a port, no final dot, more than one, or nothing but the dot.
+fn without_host_trailing_dot(url: &str) -> Option<String> {
+    let scheme_end = url.find("://")?;
+    let scheme = &url[..scheme_end];
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let rest = &url[scheme_end + 3..];
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..host_end];
+    if host.contains(['@', ':']) {
+        return None;
+    }
+    let bare = host.strip_suffix('.')?;
+    if bare.is_empty() || bare.ends_with('.') {
+        return None;
+    }
+    Some(format!(
+        "{}{bare}{}",
+        &url[..scheme_end + 3],
+        &rest[host_end..]
+    ))
+}
+
+/// The rewrites for every reported `(element path, value)`: an element whose
+/// `href` is the value, spelled so in the file, with a host ending in one dot.
+/// `None` (decline) if the document doesn't parse.
+fn plan_trailing_dot_links(
+    text: &str,
+    reported: &BTreeMap<String, BTreeSet<String>>,
+) -> Option<Vec<UrlSpaceEdit>> {
+    let prepared = prepare_content_doc(text);
+    let doc = prepared.parse()?;
+    let mut edits = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let Some(path) = svg_element_path(node) else {
+            continue;
+        };
+        let Some(values) = reported.get(&path) else {
+            continue;
+        };
+        let Some(attr) = node
+            .attributes()
+            .find(|a| a.name() == "href" && a.namespace().is_none())
+        else {
+            continue;
+        };
+        let value = attr.value();
+        if !values.contains(value) {
+            continue;
+        }
+        let Some(fixed) = without_host_trailing_dot(value) else {
+            continue;
+        };
+        let range = prepared.unshift(attr.range_value());
+        if text.get(range.clone()) != Some(value) {
+            continue; // spelled with a reference in the file
+        }
+        edits.push(UrlSpaceEdit {
+            path: path.clone(),
+            value: value.to_string(),
+            range,
+            encoded: fixed,
+        });
+    }
+    Some(edits)
+}
+
+/// The address in `http://name%40domain` or `https://name%40domain`, or with a
+/// raw `@` (`http://name@domain`, a user name before the host, which EPUB 3
+/// reports). `None` for anything else after the scheme: a path, a query, a
+/// fragment, a port, another percent-escape, a second `%40` or `@`.
 fn email_in_http_url(url: &str) -> Option<String> {
     let scheme_end = url.find("://")?;
     let scheme = &url[..scheme_end];
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    let (local, domain) = url[scheme_end + 3..].split_once("%40")?;
+    let rest = &url[scheme_end + 3..];
+    let (local, domain) = rest.split_once("%40").or_else(|| rest.split_once('@'))?;
     let plain = |part: &str| {
         !part.is_empty()
             && !part.chars().any(|c| {
@@ -3197,17 +3329,17 @@ fn br_clear_without_float(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     }]
 }
 
-/// Every XHTML element named in `elements` that carries `attr`, in document
-/// order: its element path and the span to delete (the attribute with the
-/// whitespace before it). `None` (decline) if the document doesn't parse.
+/// Every XHTML element named in `elements` (every element, when `elements`
+/// is empty) that carries `attr`, in document order: its element path and the
+/// span to delete (the attribute with the whitespace before it). `None`
+/// (decline) if the document doesn't parse.
 fn attrs_on(text: &str, elements: &[&str], attr: &str) -> Option<Vec<(String, Range<usize>)>> {
     let prepared = prepare_content_doc(text);
     let doc = prepared.parse()?;
     let mut out = Vec::new();
-    for node in doc
-        .descendants()
-        .filter(|n| n.is_element() && elements.contains(&n.tag_name().name()))
-    {
+    for node in doc.descendants().filter(|n| {
+        n.is_element() && (elements.is_empty() || elements.contains(&n.tag_name().name()))
+    }) {
         let Some(path) = xhtml_element_path(node) else {
             continue;
         };
@@ -3380,6 +3512,221 @@ fn link_target(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
             }
         }),
     }]
+}
+
+/// `RSC-005` / `htm.is.custom_element_name`: an `is` attribute whose value
+/// cannot be a custom element name (`is="s16"`). `customElements.define()`
+/// refuses such a name, so the attribute can never take effect; it is deleted
+/// where no CSS reads it and no script could. `AutoSafe`. Picked by ordinal at
+/// apply, as [`link_target`] does. See `docs/FIXERS.md`.
+fn is_attribute(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    const RULE: &str = "htm.is.custom_element_name";
+    // document -> the reported elements' paths, `/@is` stripped
+    let mut by_doc: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for m in report.messages.iter().filter(|m| m.rule == Some(RULE)) {
+        let (Some(doc), Some(path)) = (
+            m.location.as_deref(),
+            m.element_path.as_ref().and_then(svg_reported_path),
+        ) else {
+            continue;
+        };
+        let Some(element) = path.strip_suffix("/@is") else {
+            continue;
+        };
+        by_doc
+            .entry(doc.to_string())
+            .or_default()
+            .insert(element.to_string());
+    }
+    if by_doc.is_empty() {
+        return Vec::new();
+    }
+    let Some(sheets) = book_stylesheets(ws) else {
+        return Vec::new();
+    };
+    if sheets.iter().any(|css| css_reads_attribute(css, "is")) {
+        return Vec::new();
+    }
+
+    let mut fixes = Vec::new();
+    for (doc, reported) in by_doc {
+        let Some(text) = ws.get_text(&doc) else {
+            continue;
+        };
+        if has_script(&text)
+            || inline_styles(&text)
+                .iter()
+                .any(|css| css_reads_attribute(css, "is"))
+        {
+            continue;
+        }
+        let Some(all) = attrs_on(&text, &[], "is") else {
+            continue;
+        };
+        let picked: BTreeSet<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, (path, _))| reported.contains(path))
+            .map(|(i, _)| i)
+            .collect();
+        if picked.is_empty() {
+            continue;
+        }
+        let total = all.len();
+        let n = picked.len();
+        let doc_for_apply = doc.clone();
+        fixes.push(ProposedFix {
+            fix_id: "fix.is_attribute",
+            addresses_id: "RSC-005".to_string(),
+            addresses_rule: Some(RULE),
+            addresses_severity: addressed_severity(report, "RSC-005", Some(RULE)),
+            tier: Tier::AutoSafe,
+            title: format!(
+                "Drop {n} `is` attribute{} naming no custom element in {doc}",
+                if n == 1 { "" } else { "s" }
+            ),
+            rationale: "`is` names a custom element the element should become, and a value \
+                 that is not a valid custom element name can never be defined, so the attribute \
+                 never takes effect. No CSS of the book reads it and the document has no \
+                 script. The element and everything else in it stay."
+                .to_string(),
+            preview: vec![Change {
+                path: doc.clone(),
+                note: format!("drop is= from {n} element(s)"),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some(text) = ws.get_text(&doc_for_apply)
+                    && let Some(spans) = attr_spans_at(&text, &[], "is", &picked, total)
+                {
+                    let edits = spans
+                        .into_iter()
+                        .map(|range| MetaEdit {
+                            range,
+                            replacement: String::new(),
+                        })
+                        .collect();
+                    ws.set_text(&doc_for_apply, apply_edits(&text, edits));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// Whether a markup document holds a `<script>`, or does not parse (then it
+/// cannot be said that it holds none).
+fn has_script(text: &str) -> bool {
+    let prepared = prepare_content_doc(text);
+    prepared.parse().is_none_or(|doc| {
+        doc.descendants()
+            .any(|n| n.is_element() && n.tag_name().name() == "script")
+    })
+}
+
+/// The XML Schema instance namespace, `xsi:`.
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+/// `HTM_054` / `htm.attribute.reserved_namespace` in the `xsi:` namespace: an
+/// `xsi:schemaLocation` (or `xsi:noNamespaceSchemaLocation`) hint, which only
+/// an XML Schema validator reads. Deleted when every `xsi:` attribute of the
+/// document is one of the two and their number is the number of findings,
+/// since the finding has no `element_path`. `AutoSafe`. See `docs/FIXERS.md`.
+fn xsi_schema_location(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    const RULE: &str = "htm.attribute.reserved_namespace";
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for m in report.messages.iter().filter(|m| m.rule == Some(RULE)) {
+        if let (Some(doc), Some(XSI_NS)) =
+            (m.location.as_deref(), m.params.first().map(String::as_str))
+        {
+            *counts.entry(doc).or_default() += 1;
+        }
+    }
+    if counts.is_empty() {
+        return Vec::new();
+    }
+    let Some(sheets) = book_stylesheets(ws) else {
+        return Vec::new();
+    };
+    if sheets
+        .iter()
+        .any(|css| css_reads_attribute(css, "schemalocation"))
+    {
+        return Vec::new();
+    }
+
+    let mut fixes = Vec::new();
+    for (doc, n) in counts {
+        let Some(text) = ws.get_text(doc) else {
+            continue;
+        };
+        if has_script(&text)
+            || inline_styles(&text)
+                .iter()
+                .any(|css| css_reads_attribute(css, "schemalocation"))
+        {
+            continue;
+        }
+        if xsi_hint_spans(&text, n).is_none() {
+            continue;
+        }
+        let doc_for_apply = doc.to_string();
+        fixes.push(ProposedFix {
+            fix_id: "fix.xsi_schema_location",
+            addresses_id: "HTM_054".to_string(),
+            addresses_rule: Some(RULE),
+            addresses_severity: addressed_severity(report, "HTM_054", Some(RULE)),
+            tier: Tier::AutoSafe,
+            title: format!(
+                "Drop {n} XML Schema location hint{} in {doc}",
+                if n == 1 { "" } else { "s" }
+            ),
+            rationale: "xsi:schemaLocation tells an XML Schema validator where a schema is. No \
+                 browser or reading system reads it, and EPUB 3 does not allow an attribute in \
+                 that W3C namespace, so it is deleted. The xmlns:xsi declaration and everything \
+                 else stay."
+                .to_string(),
+            preview: vec![Change {
+                path: doc.to_string(),
+                note: format!("drop {n} xsi:schemaLocation attribute(s)"),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some(text) = ws.get_text(&doc_for_apply)
+                    && let Some(spans) = xsi_hint_spans(&text, n)
+                {
+                    let edits = spans
+                        .into_iter()
+                        .map(|range| MetaEdit {
+                            range,
+                            replacement: String::new(),
+                        })
+                        .collect();
+                    ws.set_text(&doc_for_apply, apply_edits(&text, edits));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// The spans (with the whitespace before each) of every attribute in the
+/// `xsi:` namespace, when each is a schema location hint and there are exactly
+/// `n`. `None` (decline) otherwise, or if the document does not parse.
+fn xsi_hint_spans(text: &str, n: usize) -> Option<Vec<Range<usize>>> {
+    let prepared = prepare_content_doc(text);
+    let doc = prepared.parse()?;
+    let mut spans = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        for a in node.attributes().filter(|a| a.namespace() == Some(XSI_NS)) {
+            if !matches!(a.name(), "schemaLocation" | "noNamespaceSchemaLocation") {
+                return None;
+            }
+            spans.push(attr_span_with_leading_space(
+                text,
+                prepared.unshift(a.range()),
+            ));
+        }
+    }
+    (spans.len() == n).then_some(spans)
 }
 
 /// The CSS text of every `<style>` in a markup document; none if it does not
@@ -9551,10 +9898,11 @@ const CSS_DIRECTION_OR_BIDI: &str = "css.property.direction_or_bidi";
 /// style sheet "MUST NOT include the `direction` property". `ltr` is the
 /// property's initial value, so deleting it changes nothing unless something
 /// sets another direction, and [`book_may_set_direction`] checks the whole book
-/// for that first. `ConfirmNeeded`: the check is ours and the edit deletes CSS
-/// a reader does read, so the book's owner decides.
+/// for that first. When it passes, `inherit`, `initial` and `unset` are `ltr`
+/// too, so those go as well. `ConfirmNeeded`: the check is ours and the edit
+/// deletes CSS a reader does read, so the book's owner decides.
 ///
-/// Stylesheets and inline `<style>` only. A `style` attribute stays reported.
+/// Stylesheets, inline `<style>` and `style` attributes (2026-12-05).
 fn css_direction_ltr(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     let files: BTreeSet<&str> = report
         .messages
@@ -9584,16 +9932,18 @@ fn css_direction_ltr(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
             addresses_severity: addressed_severity(report, "CSS-001", Some(CSS_DIRECTION_OR_BIDI)),
             tier: Tier::ConfirmNeeded,
             title: format!(
-                "Delete {n} `direction: ltr` declaration{} in {file}",
-                if n == 1 { "" } else { "s" }
+                "Delete {n} `direction` declaration{} that change{} nothing in {file}",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "s" } else { "" }
             ),
-            rationale: "EPUB 3 does not allow the direction property in CSS. ltr is its initial \
-                 value, and nothing in this book sets another text direction, so deleting the \
-                 declaration changes nothing a reader sees."
+            rationale: "EPUB 3 does not allow the direction property in CSS. Nothing in this \
+                 book sets a text direction other than ltr, so every element is ltr with or \
+                 without these declarations (ltr itself, or inherit, initial, unset), and \
+                 deleting them changes nothing a reader sees."
                 .to_string(),
             preview: vec![Change {
                 path: file.to_string(),
-                note: format!("delete {n} `direction: ltr` declaration(s)"),
+                note: format!("delete {n} `direction` declaration(s)"),
             }],
             apply_fn: Box::new(move |ws: &mut Workspace| {
                 if let Some(text) = ws.get_text(&file_for_apply) {
@@ -9668,7 +10018,7 @@ fn css_sets_direction(css: &str) -> bool {
 }
 
 /// Whether `items` hold, at any depth, a `unicode-bidi` declaration or a
-/// `direction` one whose value is not exactly `ltr`.
+/// `direction` one whose value is not [`is_direction_ltr`].
 fn items_set_direction(css: &str, items: &[styloria::BlockItem<'_>]) -> bool {
     items.iter().any(|item| match item {
         styloria::BlockItem::Declaration(d) => {
@@ -9683,74 +10033,104 @@ fn items_set_direction(css: &str, items: &[styloria::BlockItem<'_>]) -> bool {
     })
 }
 
-/// Whether a `direction` declaration's value, as written, is `ltr` and nothing
-/// else. A comment or an escape in it reads as something else.
+/// Whether a `direction` declaration's value, as written, is `ltr`, or a
+/// keyword that is `ltr` wherever nothing sets another direction: `initial`
+/// (the initial value is `ltr`), `inherit` and `unset` (the property is
+/// inherited). A comment or an escape in it reads as something else, and
+/// `revert` is not taken (`docs/FIXERS.md`).
 fn is_direction_ltr(css: &str, d: &styloria::Declaration<'_>) -> bool {
     let (Some(first), Some(last)) = (d.value.first(), d.value.last()) else {
         return false;
     };
-    css.get(first.span.start..last.span.end)
-        .is_some_and(|v| v.eq_ignore_ascii_case("ltr"))
+    css.get(first.span.start..last.span.end).is_some_and(|v| {
+        ["ltr", "inherit", "initial", "unset"]
+            .iter()
+            .any(|k| v.eq_ignore_ascii_case(k))
+    })
 }
 
 /// The deletions in `file`: the whole text when it is a stylesheet, each inline
-/// `<style>` when it is a markup document. A stylesheet that does not decode
-/// losslessly never gets here: [`book_may_set_direction`] declined the book.
+/// `<style>` and each `style` attribute when it is a markup document. A
+/// stylesheet that does not decode losslessly never gets here:
+/// [`book_may_set_direction`] declined the book. A `style` attribute whose
+/// value the file spells with a reference is left alone.
 fn plan_direction_file(file: &str, text: &str) -> Vec<MetaEdit> {
     if !is_markup_entry(file) {
         return plan_direction_drops(text);
     }
-    let mut edits = Vec::new();
-    for at in inline_style_ranges(text) {
-        for e in plan_direction_drops(&text[at.clone()]) {
-            edits.push(MetaEdit {
+    let shift = |at: &Range<usize>, drops: Vec<MetaEdit>| {
+        drops
+            .into_iter()
+            .map(|e| MetaEdit {
                 range: e.range.start + at.start..e.range.end + at.start,
                 replacement: e.replacement,
-            });
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut edits = Vec::new();
+    for at in inline_style_ranges(text) {
+        edits.extend(shift(&at, plan_direction_drops(&text[at.clone()])));
+    }
+    let prepared = prepare_content_doc(text);
+    if let Some(doc) = prepared.parse() {
+        for a in doc
+            .descendants()
+            .filter(|n| n.is_element())
+            .flat_map(|n| n.attributes())
+            .filter(|a| a.namespace().is_none() && a.name() == "style")
+        {
+            let at = prepared.unshift(a.range_value());
+            if text.get(at.clone()) != Some(a.value()) {
+                continue; // spelled with a reference in the file
+            }
+            let (items, _) = styloria::parse_block_contents(a.value());
+            let mut drops = Vec::new();
+            direction_drops_in(a.value(), &items, &mut drops);
+            edits.extend(shift(&at, drops));
         }
     }
     edits
 }
 
 fn plan_direction_drops(css: &str) -> Vec<MetaEdit> {
-    fn walk(css: &str, items: &[styloria::BlockItem<'_>], out: &mut Vec<MetaEdit>) {
-        for item in items {
-            match item {
-                styloria::BlockItem::Declaration(d) => {
-                    if d.node.name.eq_ignore_ascii_case("direction")
-                        && is_direction_ltr(css, &d.node)
-                    {
-                        // The declaration, the whitespace before it, its `;`.
-                        let range = with_leading_whitespace(css, d.span.start..d.span.end);
-                        let mut end = range.end;
-                        if !css[range.clone()].ends_with(';') {
-                            let rest = css[end..].trim_start_matches(is_xml_space);
-                            if rest.starts_with(';') {
-                                end = css.len() - rest.len() + 1;
-                            }
-                        }
-                        out.push(MetaEdit {
-                            range: range.start..end,
-                            replacement: String::new(),
-                        });
-                    }
-                }
-                styloria::BlockItem::Rule(r) => {
-                    if let Some(b) = r.node.block() {
-                        walk(css, &b.node, out);
-                    }
-                }
-            }
-        }
-    }
     let (sheet, _) = styloria::parse_stylesheet(css);
     let mut out = Vec::new();
     for r in &sheet.rules {
         if let Some(b) = r.node.block() {
-            walk(css, &b.node, &mut out);
+            direction_drops_in(css, &b.node, &mut out);
         }
     }
     out
+}
+
+/// The deletions of every [`is_direction_ltr`] declaration in `items`, at any
+/// depth: the declaration, the whitespace before it, its `;`.
+fn direction_drops_in(css: &str, items: &[styloria::BlockItem<'_>], out: &mut Vec<MetaEdit>) {
+    for item in items {
+        match item {
+            styloria::BlockItem::Declaration(d) => {
+                if d.node.name.eq_ignore_ascii_case("direction") && is_direction_ltr(css, &d.node) {
+                    let range = with_leading_whitespace(css, d.span.start..d.span.end);
+                    let mut end = range.end;
+                    if !css[range.clone()].ends_with(';') {
+                        let rest = css[end..].trim_start_matches(is_xml_space);
+                        if rest.starts_with(';') {
+                            end = css.len() - rest.len() + 1;
+                        }
+                    }
+                    out.push(MetaEdit {
+                        range: range.start..end,
+                        replacement: String::new(),
+                    });
+                }
+            }
+            styloria::BlockItem::Rule(r) => {
+                if let Some(b) = r.node.block() {
+                    direction_drops_in(css, &b.node, out);
+                }
+            }
+        }
+    }
 }
 
 /// `CSS-008` / `css.stylesheet.unterminated`: a `{` the stylesheet never
@@ -15645,6 +16025,147 @@ mod tests {
         }
     }
 
+    // ---- fix.is_attribute and fix.xsi_schema_location -----------------
+
+    /// An EPUB 3 book with one chapter: `html` holds the attributes of
+    /// `<html>`, `body` the body's content, `css` the linked stylesheet.
+    fn html3_book(html: &str, body: &str, css: &str) -> Workspace {
+        let chapter = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"{html}><head><title>t</title><link rel="stylesheet" type="text/css" href="s.css"/></head><body>{body}</body></html>"#
+        );
+        direction_book_with(css, &chapter)
+    }
+
+    /// [`direction_book`]'s package with this chapter.
+    fn direction_book_with(css: &str, chapter: &str) -> Workspace {
+        let mut ws = direction_book(css, "<body/>", "");
+        ws.set_text("c.xhtml", chapter.to_string());
+        Workspace::load(&ws.serialize().unwrap()).unwrap()
+    }
+
+    fn is_fix(ws: &Workspace) -> Option<ProposedFix> {
+        let report = ws.detect().unwrap();
+        assert!(
+            report
+                .messages
+                .iter()
+                .any(|m| m.rule == Some("htm.is.custom_element_name")),
+            "the fixture must carry the finding, or this test proves nothing"
+        );
+        is_attribute(&report, ws).into_iter().next()
+    }
+
+    /// The shelf's shapes after the upgrade: the reported attribute and the
+    /// space before it go, a valid name elsewhere stays, the finding is gone.
+    #[test]
+    fn an_is_naming_no_custom_element_is_dropped() {
+        let mut ws = html3_book(
+            "",
+            r#"<p is="http://www.w3.org/1999/xhtml">a</p><figure is="s16">b</figure><p is="my-p">c</p>"#,
+            "p { margin: 0 }",
+        );
+        let fix = is_fix(&ws).expect("proposed");
+        assert_eq!(fix.tier, Tier::AutoSafe);
+        fix.apply(&mut ws);
+        let out = ws.get_text("c.xhtml").unwrap();
+        assert!(
+            out.contains(r#"<body><p>a</p><figure>b</figure><p is="my-p">c</p></body>"#),
+            "{out}"
+        );
+        assert!(
+            !ws.detect()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.rule == Some("htm.is.custom_element_name"))
+        );
+    }
+
+    /// Each line is a way the attribute is read other than as a name.
+    #[test]
+    fn an_is_something_may_read_is_kept() {
+        let body = r#"<p is="s16">a</p>"#;
+        for (css, extra) in [
+            ("p[is] { margin: 0 }", ""),
+            ("p::after { content: attr(is) }", ""),
+            ("p { margin: 0 }", "<script>var x = 1;</script>"),
+            ("p { margin: 0 }", "<style>[is=s16] { color: red }</style>"),
+        ] {
+            let ws = html3_book("", &format!("{body}{extra}"), css);
+            assert!(is_fix(&ws).is_none(), "{css} / {extra}");
+        }
+    }
+
+    const XSI: &str = r#" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.w3.org/2002/06/xhtml2/ http://www.w3.org/MarkUp/SCHEMA/xhtml2.xsd""#;
+
+    fn xsi_fix(ws: &Workspace) -> Option<ProposedFix> {
+        let report = ws.detect().unwrap();
+        assert!(
+            report
+                .messages
+                .iter()
+                .any(|m| m.rule == Some("htm.attribute.reserved_namespace")),
+            "the fixture must carry the finding, or this test proves nothing"
+        );
+        xsi_schema_location(&report, ws).into_iter().next()
+    }
+
+    /// *Code*'s shape: the hint on `<html>` goes, the declaration stays.
+    #[test]
+    fn an_xsi_schema_location_is_dropped() {
+        let mut ws = html3_book(XSI, "<p>a</p>", "p { margin: 0 }");
+        let fix = xsi_fix(&ws).expect("proposed");
+        assert_eq!(fix.tier, Tier::AutoSafe);
+        fix.apply(&mut ws);
+        let out = ws.get_text("c.xhtml").unwrap();
+        assert!(
+            out.contains(
+                r#"xml:lang="en" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><head>"#
+            ),
+            "{out}"
+        );
+        assert!(
+            !ws.detect()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.rule == Some("htm.attribute.reserved_namespace"))
+        );
+    }
+
+    /// Another `xsi:` attribute, CSS or a script that may read it: kept.
+    #[test]
+    fn an_xsi_hint_something_else_may_need_is_kept() {
+        for (html, body, css) in [
+            (XSI, r#"<p xsi:type="x">a</p>"#, "p { margin: 0 }"),
+            (
+                XSI,
+                "<p>a</p>",
+                "@namespace xsi url(http://www.w3.org/2001/XMLSchema-instance); [xsi|schemaLocation] { color: red }",
+            ),
+            (
+                XSI,
+                "<p>a</p><script>var x = 1;</script>",
+                "p { margin: 0 }",
+            ),
+        ] {
+            let ws = html3_book(html, body, css);
+            assert!(xsi_fix(&ws).is_none(), "{body} / {css}");
+        }
+    }
+
+    #[test]
+    fn xsi_hints_are_taken_only_at_the_reported_count() {
+        let text = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"{XSI}><body><p xsi:noNamespaceSchemaLocation="x.xsd">a</p></body></html>"#
+        );
+        assert_eq!(xsi_hint_spans(&text, 2).map(|v| v.len()), Some(2));
+        assert!(xsi_hint_spans(&text, 1).is_none());
+        assert!(xsi_hint_spans(&text, 3).is_none());
+    }
+
     // ---- fix.link_target ---------------------------------------------
 
     /// The text of `file` after the one proposal of `fix` is applied, or `None`
@@ -18137,10 +18658,82 @@ mod tests {
         );
     }
 
+    /// An EPUB 3 book whose one chapter holds `body`: the raw `@` is reported
+    /// only there.
+    fn url_book3(body: &str) -> Workspace {
+        let chapter = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en"><head><title>t</title></head><body><div>{body}</div></body></html>"#
+        );
+        container(&[
+            (
+                "META-INF/container.xml",
+                r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            (
+                "content.opf",
+                r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier><dc:title>t</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata>
+  <manifest><item href="c.xhtml" id="c" media-type="application/xhtml+xml"/><item href="nav.xhtml" id="nav" media-type="application/xhtml+xml" properties="nav"/></manifest>
+  <spine><itemref idref="c"/></spine>
+</package>"#,
+            ),
+            ("c.xhtml", &chapter),
+            (
+                "nav.xhtml",
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en"><head><title>t</title></head><body><nav epub:type="toc"><ol><li><a href="c.xhtml">t</a></li></ol></nav></body></html>"#,
+            ),
+        ])
+    }
+
+    /// epublift's shape after the upgrade: a user name before the host, and
+    /// the text is the address. In EPUB 2 the URL is not reported at all.
+    #[test]
+    fn an_email_written_as_a_user_name_before_the_host_becomes_mailto() {
+        let body = r#"<p><a href="http://info@destek.com">info@destek.com</a></p>"#;
+        let mut ws = url_book3(body);
+        let report = ws.detect().unwrap();
+        assert!(
+            report
+                .messages
+                .iter()
+                .any(|m| m.rule == Some(MALFORMED_ABSOLUTE_URL_RULE)),
+            "the fixture must carry the finding"
+        );
+        let fix = email_as_http_url(&report, &ws).remove(0);
+        assert_eq!(fix.tier, Tier::ConfirmNeeded);
+        fix.apply(&mut ws);
+        let out = ws.get_text("c.xhtml").unwrap();
+        assert!(
+            out.contains(r#"<a href="mailto:info@destek.com">info@destek.com</a>"#),
+            "{out}"
+        );
+        assert!(
+            !ws.detect()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.rule == Some(MALFORMED_ABSOLUTE_URL_RULE))
+        );
+
+        // The text is still the evidence.
+        let ws =
+            url_book3(r#"<p><a href="http://E-posta:%20v@gmail.com">E-posta: v@gmail.com</a></p>"#);
+        assert!(email_as_http_url(&ws.detect().unwrap(), &ws).is_empty());
+    }
+
     #[test]
     fn only_a_bare_encoded_address_reads_as_an_email() {
         assert_eq!(
             email_in_http_url("http://a%40b.com").as_deref(),
+            Some("a@b.com")
+        );
+        assert_eq!(
+            email_in_http_url("http://a@b.com").as_deref(),
             Some("a@b.com")
         );
         assert_eq!(
@@ -18159,12 +18752,87 @@ mod tests {
             "http://a%40b%40c.com",
             "http://a%20x%40b.com",
             "http://a@x%40b.com",
+            "http://a@b@c.com",
+            "http://a:p@b.com",
+            "http://a@b.com/",
+            "http://@b.com",
             "http://a b%40c.com",
             "http://a\u{a0}b%40c.com",
             "http://a\\b%40c.com",
             "http://a.com",
         ] {
             assert_eq!(email_in_http_url(url), None, "{url}");
+        }
+    }
+
+    // ---- fix.url_host_trailing_dot ----------------------------------
+
+    /// The shelf's shape after the upgrade: the sentence's full stop is in the
+    /// host. Only the `href` changes; the text keeps its full stop.
+    #[test]
+    fn a_dot_ending_the_host_is_dropped() {
+        let body =
+            r#"<p>Web: <a href="http://www.eiconsortium.org.">www.eiconsortium.org.</a></p>"#;
+        let mut ws = url_book3(body);
+        let report = ws.detect().unwrap();
+        assert!(
+            report
+                .messages
+                .iter()
+                .any(|m| m.rule == Some(MALFORMED_ABSOLUTE_URL_RULE)),
+            "the fixture must carry the finding"
+        );
+        let fix = url_host_trailing_dot(&report, &ws).remove(0);
+        assert_eq!(fix.tier, Tier::ConfirmNeeded);
+        fix.apply(&mut ws);
+        let out = ws.get_text("c.xhtml").unwrap();
+        assert!(
+            out.contains(r#"<a href="http://www.eiconsortium.org">www.eiconsortium.org.</a>"#),
+            "{out}"
+        );
+        assert!(
+            !ws.detect()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.rule == Some(MALFORMED_ABSOLUTE_URL_RULE))
+        );
+    }
+
+    /// A second defect after the dot: the trial still reports it.
+    #[test]
+    fn a_host_dot_with_a_second_defect_is_declined() {
+        let ws = url_book3(r#"<p><a href="http://a.org./x y">a</a></p>"#);
+        let report = ws.detect().unwrap();
+        assert!(
+            report
+                .messages
+                .iter()
+                .any(|m| m.rule == Some(MALFORMED_ABSOLUTE_URL_RULE))
+        );
+        assert!(url_host_trailing_dot(&report, &ws).is_empty());
+    }
+
+    #[test]
+    fn only_one_dot_ending_a_plain_host_is_dropped() {
+        assert_eq!(
+            without_host_trailing_dot("http://a.org.").as_deref(),
+            Some("http://a.org")
+        );
+        assert_eq!(
+            without_host_trailing_dot("HTTPS://a.org./x?y#z").as_deref(),
+            Some("HTTPS://a.org/x?y#z")
+        );
+        for url in [
+            "ftp://a.org.",
+            "http://a.org",
+            "http://a.org..",
+            "http://.",
+            "http://u@a.org.",
+            "http://a.org.:80",
+            "http://a.org/x.",
+        ] {
+            assert_eq!(without_host_trailing_dot(url), None, "{url}");
         }
     }
 
@@ -19081,10 +19749,11 @@ mod tests {
         }
     }
 
-    /// A value other than exactly `ltr` is not this fixer's: nothing moves.
+    /// `revert` hands the value to another origin, and an escape reads as
+    /// something else: neither is this fixer's, and nothing moves.
     #[test]
-    fn a_value_other_than_ltr_is_declined() {
-        for value in ["inherit", "l\\74r"] {
+    fn a_value_other_than_ltr_or_a_keyword_is_declined() {
+        for value in ["revert", "l\\74r"] {
             let css = format!(".a {{ direction: {value}; }}");
             let mut ws = direction_book(&css, "<body><p>x</p></body>", "");
             assert!(!direction_fix(&mut ws), "{css}");
@@ -19099,6 +19768,60 @@ mod tests {
         let report = ws.detect().unwrap();
         assert!(!report.messages.iter().any(|m| m.id == "CSS-001"));
         assert!(css_direction_ltr(&report, &ws).is_empty());
+    }
+
+    /// Where nothing sets another direction, `inherit`, `initial` and `unset`
+    /// are `ltr` as well (2026-12-05).
+    #[test]
+    fn a_keyword_that_is_ltr_here_is_deleted() {
+        for value in ["inherit", "INITIAL", "unset"] {
+            let css = format!(".a {{ direction: {value}; margin: 0 }}");
+            let mut ws = direction_book(&css, "<body><p>x</p></body>", "");
+            assert!(direction_fix(&mut ws), "{css}");
+            assert_eq!(ws.get_text("s.css").unwrap(), ".a { margin: 0 }");
+        }
+        // And it does not stop the book from being repaired elsewhere.
+        let mut ws = direction_book(
+            ".a { direction: ltr; } .b { direction: inherit; }",
+            "<body><p>x</p></body>",
+            "",
+        );
+        assert!(direction_fix(&mut ws));
+        assert_eq!(ws.get_text("s.css").unwrap(), ".a { } .b { }");
+    }
+
+    /// epublift's shape after the upgrade: `<h1 style="direction: inherit;">`.
+    /// The declaration goes, the attribute stays, empty.
+    #[test]
+    fn a_style_attribute_is_repaired() {
+        let mut ws = direction_book(
+            "p { margin: 0 }",
+            r#"<body><h1 style="direction: inherit;">x</h1><p style="color: red; direction:ltr">y</p></body>"#,
+            "",
+        );
+        assert!(direction_fix(&mut ws));
+        let out = ws.get_text("c.xhtml").unwrap();
+        assert!(out.contains(r#"<h1 style="">x</h1>"#), "{out}");
+        assert!(out.contains(r#"<p style="color: red;">y</p>"#), "{out}");
+        assert!(
+            !ws.detect()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.id == "CSS-001")
+        );
+    }
+
+    /// The file spells the value with a reference: rewriting the attribute
+    /// would respell it, so that element is left alone.
+    #[test]
+    fn a_style_attribute_spelled_with_a_reference_is_left_alone() {
+        let mut ws = direction_book(
+            "p { margin: 0 }",
+            r#"<body><h1 style="direction:&#32;inherit">x</h1></body>"#,
+            "",
+        );
+        assert!(!direction_fix(&mut ws));
     }
 
     /// A `<style>` in the book is checked and repaired like a stylesheet.
@@ -19123,17 +19846,6 @@ mod tests {
             "<title>t</title><style>.b { direction: rtl; }</style>",
         );
         ws.set_text("c.xhtml", chapter);
-        assert!(!direction_fix(&mut ws));
-    }
-
-    /// A `style` attribute stays reported, and is not a reason to touch more.
-    #[test]
-    fn direction_ltr_in_a_style_attribute_is_left() {
-        let mut ws = direction_book(
-            "p { margin: 0 }",
-            r#"<body><p style="direction: ltr">x</p></body>"#,
-            "",
-        );
         assert!(!direction_fix(&mut ws));
     }
 
