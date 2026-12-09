@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 use epubveri::opf::resolve;
-use epubveri::report::{Report, Severity, ViolationKind};
+use epubveri::report::{Report, Severity, ViolationKind, XmlErrorKind};
 use epubveri::xmlext::is_xml_space;
 use epubveri::xmlname::is_ncname;
 use unicode_normalization::UnicodeNormalization;
@@ -78,6 +78,7 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(charset_fixes(report, ws));
     fixes.extend(html_entities(report, ws));
     fixes.extend(entity_missing_semicolon(report, ws));
+    fixes.extend(stray_end_tags(report, ws));
     fixes.extend(ncx_ncnames(report, ws));
     fixes.extend(ncx_duplicate_ids(report, ws));
     fixes.extend(ncx_play_order(report, ws));
@@ -188,6 +189,7 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
 /// leaving a proposal with the wrong rule and severity.
 pub fn handled_rules() -> &'static [&'static str] {
     &[
+        "content.malformed_xml",
         "css.charset.not_utf8_or_utf16",
         "css.encoding.utf32",
         "css.font_face.missing_target",
@@ -1638,6 +1640,26 @@ fn prepare_content_doc(text: &str) -> PreparedDoc {
     if parse_xml(text).is_some() {
         return noop(text.to_string());
     }
+    let prepared = inject_entities(text);
+    // If the injection didn't actually make it parse (unexpected shape), fall back
+    // to the original so a fixer simply declines rather than misbehaves.
+    if prepared.inject_len > 0 && parse_xml(&prepared.working).is_none() {
+        return noop(text.to_string());
+    }
+    prepared
+}
+
+/// The DTD-only named entities `text` uses, declared in its DOCTYPE's internal
+/// subset, whether or not the result parses: [`prepare_content_doc`] needs it
+/// to parse, and `fix.stray_end_tag` reads a document that does not parse yet,
+/// with entities resolved as epubveri resolves them. No injection (a no-op
+/// `PreparedDoc`) when no mappable entity is used or there is no DOCTYPE.
+fn inject_entities(text: &str) -> PreparedDoc {
+    let noop = |working: String| PreparedDoc {
+        working,
+        inject_at: 0,
+        inject_len: 0,
+    };
     // The mappable, non-predefined entities actually used (raw-text scan). A
     // `&` that does not open a name — a character reference (`&#160;`), a stray
     // ampersand — is stepped over, not the end of the scan: stopping there left
@@ -1684,11 +1706,6 @@ fn prepare_content_doc(text: &str) -> PreparedDoc {
     working.push_str(&text[..at]);
     working.push_str(&insert);
     working.push_str(&text[at..]);
-    // If the injection didn't actually make it parse (unexpected shape), fall back
-    // to the original so a fixer simply declines rather than misbehaves.
-    if parse_xml(&working).is_none() {
-        return noop(text.to_string());
-    }
     PreparedDoc {
         working,
         inject_at: at,
@@ -10657,6 +10674,290 @@ fn plan_wbr_deletions(
         picked,
         total,
     })
+}
+
+/// `fix.stray_end_tag`: delete an end tag that closes no element, where an
+/// HTML parser drops the same token, so the document parses and every element
+/// stays as both parsers build it. Spec: `docs/FIXERS.md`, "RSC-016 — an end
+/// tag that closes nothing".
+fn stray_end_tags(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    // document -> (id, line, column, found). The parser stops at its first
+    // fault, so a document has at most one such finding.
+    let mut by_doc: BTreeMap<String, (&'static str, u32, u32, String)> = BTreeMap::new();
+    for m in &report.messages {
+        if m.rule != Some(STRAY_END_TAG_RULE) || m.xml_error != Some(XmlErrorKind::EndTagMismatch) {
+            continue;
+        }
+        let ([_, found], Some(doc), Some(p)) = (
+            m.params.as_slice(),
+            m.location.as_deref(),
+            m.position.as_ref(),
+        ) else {
+            continue;
+        };
+        by_doc.insert(doc.to_string(), (m.id, p.line, p.column, found.clone()));
+    }
+
+    let mut fixes = Vec::new();
+    for (doc, (id, line, column, found)) in by_doc {
+        let Some(text) = ws.get_text(&doc) else {
+            continue;
+        };
+        let Some(first) = offset_of(&text, line, column) else {
+            continue;
+        };
+        let Some(plan) = plan_stray_end_tags(&text, first, &found) else {
+            continue;
+        };
+        let n = plan.tags.len();
+        let names: Vec<String> = plan
+            .tags
+            .iter()
+            .map(|(name, _)| format!("</{name}>"))
+            .collect();
+        let (tags, totals) = (plan.tags, plan.totals);
+        let doc_for_apply = doc.clone();
+        fixes.push(ProposedFix {
+            fix_id: "fix.stray_end_tag",
+            addresses_id: id.to_string(),
+            addresses_rule: Some(STRAY_END_TAG_RULE),
+            addresses_severity: addressed_severity(report, id, Some(STRAY_END_TAG_RULE)),
+            tier: Tier::AutoSafe,
+            title: format!("Delete {n} end tag(s) that close no element in {doc}"),
+            rationale: "The document is not well-formed XML: an end tag closes no element \
+                        that is open, and an XML parser stops there, so a strict reader \
+                        shows an error or the document cut short. Deleting the end tag \
+                        removes nothing else: every element stays as the parser built it, \
+                        and an HTML parser, which the Sigil and calibre editors use, drops \
+                        the same end tag. It is deleted only where nothing before it makes \
+                        the HTML parser's open elements differ from XML's."
+                .to_string(),
+            preview: vec![Change {
+                path: doc.clone(),
+                note: format!("delete {}; no element or text changes", names.join(", ")),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                let Some(text) = ws.get_text(&doc_for_apply) else {
+                    return;
+                };
+                let mut edits = Vec::new();
+                for (name, ordinal) in &tags {
+                    let all = end_tags(&text, name);
+                    if Some(&all.len()) != totals.get(name) {
+                        return;
+                    }
+                    edits.push(MetaEdit {
+                        range: all[*ordinal].clone(),
+                        replacement: String::new(),
+                    });
+                }
+                let out = apply_edits(&text, edits);
+                if parse_xml(&inject_entities(&out).working).is_some() {
+                    ws.set_text(&doc_for_apply, out);
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// The rule `fix.stray_end_tag` reads: a content document that is not
+/// well-formed XML.
+const STRAY_END_TAG_RULE: &str = "content.malformed_xml";
+
+/// The deletions [`plan_stray_end_tags`] plans for one document.
+struct StrayPlan {
+    /// Each deleted end tag: its name and its ordinal among the document's end
+    /// tags of that name ([`end_tags`]), in document order.
+    tags: Vec<(String, usize)>,
+    /// How many end tags of each deleted name the document has.
+    totals: BTreeMap<String, usize>,
+}
+
+/// HTML elements whose start tag is complete in HTML too, so writing one as
+/// `<br/>` means the same in both parsers (WHATWG "in body" and "in head":
+/// the tags whose self-closing flag is acknowledged).
+const HTML_VOID: &[&str] = &[
+    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
+    "keygen", "link", "meta", "param", "source", "track", "wbr",
+];
+
+/// End tags an HTML parser does not simply drop when nothing of that name is
+/// open (`</p>` inserts a `<p>`, `</br>` is a `<br>`), or that it handles by
+/// other insertion modes or by elements it inserts itself (`tbody`).
+const HTML_NOT_DROPPED: &[&str] = &[
+    "p", "br", "html", "head", "body", "form", "template", "table", "caption", "colgroup", "col",
+    "tbody", "thead", "tfoot", "tr", "td", "th", "select", "option", "optgroup", "frameset",
+    "frame",
+];
+
+/// HTML's formatting elements: their end tags go through the adoption agency
+/// algorithm, which reads a list XML has no counterpart for. Declined in v1.
+const HTML_FORMATTING: &[&str] = &[
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+];
+
+const HTML_HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
+
+/// The end tags to delete in `text`, starting with the reported one at byte
+/// offset `first`, named `found`. `None` (decline) unless every end tag the
+/// parser stops at, from that one on, closes no element in XML and is one an
+/// HTML parser drops, and the document parses once they are all gone.
+///
+/// epubveri names only the element still open, not every open one, so the
+/// tags are deleted from a copy and the copy is parsed as epubveri parses it
+/// (`xmlguard`, a DTD allowed, the DTD-only entities declared). The parse
+/// error after a deletion is the fault the detector would report next; once
+/// the copy parses, the elements around each deletion point are exactly the
+/// ones open there in the original, since nothing before it changed.
+fn plan_stray_end_tags(text: &str, first: usize, found: &str) -> Option<StrayPlan> {
+    let prepared = inject_entities(text);
+    let mut edited = prepared.working.clone();
+    // Deleted ranges in `prepared.working`, and the names, in order.
+    let mut deleted: Vec<(Range<usize>, String)> = Vec::new();
+    let mut shift = 0;
+    loop {
+        epubveri::xmlguard::check(&edited).ok()?;
+        let opts = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        let err = match roxmltree::Document::parse_with_options(&edited, opts) {
+            Ok(_) => break,
+            Err(e) => e,
+        };
+        let roxmltree::Error::UnexpectedCloseTag(expected, name, pos) = err else {
+            return None;
+        };
+        // An open void element is epubveri's `void_element_unclosed`, and a
+        // prefixed name needs the namespaces in scope: neither is taken.
+        let local = expected.rsplit(':').next().unwrap_or(&expected);
+        if HTML_VOID.contains(&local) || name.contains(':') {
+            return None;
+        }
+        let at_edited = offset_of(&edited, pos.row, pos.col)?;
+        // Nothing before a deletion changed, so the parser reads the same
+        // prefix again and the next fault is never before the last one.
+        let at = at_edited + shift;
+        // The first fault must be the reported one, read where epubveri read it.
+        if deleted.is_empty() && (prepared.unshift(at..at).start != first || name != found) {
+            return None;
+        }
+        let tag = end_tag_at(&edited, at_edited, &name)?;
+        let len = tag.len();
+        edited.replace_range(tag, "");
+        deleted.push((at..at + len, name));
+        shift += len;
+    }
+
+    let doc = parse_xml(&edited)?;
+    // Each deletion point, in `edited`: its offset less what went before it.
+    let mut before = 0;
+    let mut points = Vec::new();
+    for (r, name) in &deleted {
+        points.push((r.start - before, name.as_str()));
+        before += r.len();
+    }
+    // No point: the document parses as it is, and the finding is not ours.
+    let last_point = points.last()?.0;
+    if self_closed_before(&doc, &edited, last_point)
+        || !points
+            .iter()
+            .all(|&(point, name)| html_drops_end_tag(&doc, point, name))
+    {
+        return None;
+    }
+
+    let mut tags = Vec::new();
+    let mut totals = BTreeMap::new();
+    for (r, name) in deleted {
+        let r = prepared.unshift(r);
+        let all = end_tags(text, &name);
+        let ordinal = all.iter().position(|t| *t == r)?;
+        totals.insert(name.clone(), all.len());
+        tags.push((name, ordinal));
+    }
+    Some(StrayPlan { tags, totals })
+}
+
+/// Whether an XHTML element written self-closed (`<div/>`) and not void in HTML
+/// starts before byte offset `point`. HTML ignores that `/`, so the element
+/// stays open there (or, for `<script/>` and `<title/>`, the rest is text).
+fn self_closed_before(doc: &roxmltree::Document, text: &str, point: usize) -> bool {
+    const XHTML: &str = "http://www.w3.org/1999/xhtml";
+    doc.descendants().any(|n| {
+        n.is_element()
+            && n.range().start < point
+            && n.tag_name().namespace() == Some(XHTML)
+            && !HTML_VOID.contains(&n.tag_name().name())
+            && !n.has_children()
+            && text[n.range()].ends_with("/>")
+    })
+}
+
+/// Whether an HTML parser drops an end tag named `name` at byte offset `point`
+/// of `doc`'s text, given that no element of that name is open there in XML:
+/// it is inside `<body>`, among XHTML elements only, and the name is one whose
+/// end tag HTML ignores when nothing of that name is in scope.
+fn html_drops_end_tag(doc: &roxmltree::Document, point: usize, name: &str) -> bool {
+    const XHTML: &str = "http://www.w3.org/1999/xhtml";
+    if HTML_NOT_DROPPED.contains(&name) || HTML_FORMATTING.contains(&name) {
+        return false;
+    }
+    // The innermost element open at the point: the last, in document order,
+    // whose range holds it. A point at an element's end is past it.
+    let Some(inner) = doc
+        .descendants()
+        .rfind(|n| n.is_element() && n.range().start < point && point < n.range().end)
+    else {
+        return false;
+    };
+    let open: Vec<_> = inner.ancestors().filter(|n| n.is_element()).collect();
+    let is = |n: &roxmltree::Node, names: &[&str]| names.contains(&n.tag_name().name());
+    open.iter().all(|n| n.tag_name().namespace() == Some(XHTML))
+        && open.iter().any(|n| is(n, &["body"]))
+        && !open.iter().any(|n| is(n, &["template", name]))
+        && !(HTML_HEADINGS.contains(&name) && open.iter().any(|n| is(n, HTML_HEADINGS)))
+}
+
+/// The byte range of an end tag `</name>` starting at byte offset `at` of
+/// `text`, whitespace before the `>` included.
+fn end_tag_at(text: &str, at: usize, name: &str) -> Option<Range<usize>> {
+    let rest = text.get(at..)?.strip_prefix("</")?.strip_prefix(name)?;
+    let space = rest.len() - rest.trim_start_matches(is_xml_space).len();
+    rest[space..]
+        .starts_with('>')
+        .then(|| at..at + 2 + name.len() + space + 1)
+}
+
+/// Every end tag `</name>` in `text`, as it is written: no other fixer adds or
+/// removes one in a document that does not parse, so the k-th stays the same
+/// tag between the plan and the apply.
+fn end_tags(text: &str, name: &str) -> Vec<Range<usize>> {
+    text.match_indices("</")
+        .filter_map(|(at, _)| end_tag_at(text, at, name))
+        .collect()
+}
+
+/// The byte offset of a 1-based line and column in `text`, counted as
+/// roxmltree and epubveri count them: lines by `\n`, columns in characters.
+fn offset_of(text: &str, line: u32, column: u32) -> Option<usize> {
+    let mut start = 0;
+    for _ in 1..line.max(1) {
+        start += text[start..].find('\n')? + 1;
+    }
+    if line == 0 {
+        return None;
+    }
+    let rest = &text[start..];
+    let end = rest.find('\n').unwrap_or(rest.len());
+    let col = usize::try_from(column.checked_sub(1)?).ok()?;
+    rest[..end]
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(end))
+        .nth(col)
+        .map(|i| start + i)
 }
 
 /// Every stylesheet of the book, decoded. `None` (decline) when one does not
@@ -21736,6 +22037,230 @@ mod tests {
             b"@charset \"utf-8\"; p { content: '\xff' }".to_vec(),
         );
         assert_eq!(nested_moved(ws), None);
+    }
+
+    // ---- fix.stray_end_tag ----------------------------------------------
+
+    /// The one `end_tag_mismatch` finding of `ws`, which every case here has.
+    fn stray_finding(report: &Report) -> &epubveri::report::Message {
+        let mut found = report
+            .messages
+            .iter()
+            .filter(|m| m.xml_error == Some(epubveri::report::XmlErrorKind::EndTagMismatch));
+        let m = found.next().expect("the detector reports the end tag");
+        assert!(found.next().is_none());
+        m
+    }
+
+    /// The body after the one proposal is applied, or `None` if there was none.
+    /// An applied one leaves the document well-formed in the detector's eyes.
+    fn stray_deleted_by(mut ws: Workspace, report: &Report) -> Option<String> {
+        let mut fixes = stray_end_tags(report, &ws);
+        assert!(fixes.len() <= 1);
+        let fix = fixes.pop()?;
+        assert_eq!(fix.tier, Tier::AutoSafe);
+        assert_eq!(fix.addresses_id, "RSC-016");
+        fix.apply(&mut ws);
+        assert_eq!(ws.detect().unwrap().fatals(), 0, "the document parses");
+        let text = ws.get_text("c.html").unwrap();
+        let start = text.find("<body>").unwrap() + 6;
+        Some(text[start..text.rfind("</body>").unwrap()].to_string())
+    }
+
+    fn stray_deleted(ws: Workspace) -> Option<String> {
+        let report = ws.detect().unwrap();
+        stray_finding(&report);
+        stray_deleted_by(ws, &report)
+    }
+
+    /// The three repairable epub-test-books shapes (#931, #934, #936) and the
+    /// other names HTML drops, in both versions: only the end tags go.
+    #[test]
+    fn an_end_tag_that_closes_nothing_is_deleted() {
+        for (body, want) in [
+            (
+                "<div><p>One</p></div></div><p>Two</p>",
+                "<div><p>One</p></div><p>Two</p>",
+            ),
+            (
+                "<table><tr><td>a</span></td></tr></table>",
+                "<table><tr><td>a</td></tr></table>",
+            ),
+            (
+                "<div><p>One</p></div></div><p>Two</p></section>",
+                "<div><p>One</p></div><p>Two</p>",
+            ),
+            ("<div>a</div></div \n>b", "<div>a</div>b"),
+            ("<ul><li>a</li></li></ul>", "<ul><li>a</li></ul>"),
+            ("<p>a</p></h2><p>b</p>", "<p>a</p><p>b</p>"),
+            (
+                "<p>a<br/>b<img src=\"x.png\" alt=\"\"/></p></div>",
+                "<p>a<br/>b<img src=\"x.png\" alt=\"\"/></p>",
+            ),
+            ("<div>é</div></div><p>ü</p>", "<div>é</div><p>ü</p>"),
+            // An element starting where the end tag was is not open there.
+            ("<div>a</div></div><div>b</div>", "<div>a</div><div>b</div>"),
+            // Self-closed after it, or in SVG, is the same in both parsers.
+            (
+                r#"<div>a</div></div><div class="x"/>"#,
+                r#"<div>a</div><div class="x"/>"#,
+            ),
+            (
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg><div>a</div></div>"#,
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg><div>a</div>"#,
+            ),
+        ] {
+            for version in ["2.0", "3.0"] {
+                assert_eq!(
+                    stray_deleted(list_book(version, "", body, None)).as_deref(),
+                    Some(want),
+                    "{version}: {body}"
+                );
+            }
+        }
+    }
+
+    /// The column epubveri gives on a line its entity injection lengthens maps
+    /// to the end tag, and the repaired document still names the entity.
+    #[test]
+    fn a_stray_end_tag_after_a_dtd_entity_on_the_same_line_is_deleted() {
+        let chapter = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head><body><div><p>a&nbsp;b</p></div></div></body></html>"#;
+        let ws = html_mt_book("2.0", "application/xhtml+xml", chapter);
+        assert_eq!(
+            stray_deleted(ws).as_deref(),
+            Some("<div><p>a&nbsp;b</p></div>")
+        );
+    }
+
+    /// Each shape where XML and HTML build different trees, or where the end
+    /// tag closes an open element, is left: the epub-test-books decline sets
+    /// (#932, #933, #935, and the two older `end_tag_mismatch` sets) and one
+    /// per guard.
+    #[test]
+    fn an_end_tag_html_reads_differently_is_left() {
+        for (head, body) in [
+            // A self-closed div stays open in HTML (Brandon's shape).
+            ("", r#"<div class="empty"/><div><p>Text</p></div></div>"#),
+            // `<style/>` turns the rest into text in HTML.
+            (r#"<style type="text/css"/>"#, "<div>a</div></div>"),
+            // `</p>` inserts an empty paragraph.
+            ("", "<div>a</p></div>"),
+            // A formatting element: declined in v1.
+            ("", "<p>a</i>b</p>"),
+            // HTML inserts a `tbody`, which `</tbody>` closes.
+            ("", "<table><tr><td>a</td></tr></tbody></table>"),
+            // `</h2>` closes any open heading.
+            ("", "<h1>a</h2></h1>"),
+            // The end tag closes an open element: `<p>` was never closed.
+            ("", "<div><p>Open</div>"),
+            // The end tag closes an open ancestor, and the copy parses.
+            ("", "<div><span>a</div></span></div>"),
+            // Prefixed, inside SVG, outside `<body>`.
+            ("", "<div>a</h:div></div>"),
+            (
+                "",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><g></rect></g></svg>"#,
+            ),
+            ("</div>", "<p>a</p>"),
+            // A second fault of another kind, and an open void element.
+            ("", "<div>a</div></div><p>b<!-- a -- b --></p>"),
+            ("", "<div>a</div></div><p>a<hr>b</p>"),
+            // A later end tag met while a void element is open: `</br>` is a
+            // `<br>` in HTML.
+            ("", "<div>a</div></div><p><br></span></br></p>"),
+        ] {
+            for version in ["2.0", "3.0"] {
+                let ws = list_book(version, head, body, None);
+                let report = ws.detect().unwrap();
+                assert_eq!(report.fatals(), 1, "{version}: {head} {body}");
+                assert_eq!(
+                    stray_deleted_by(ws, &report),
+                    None,
+                    "{version}: {head} {body}"
+                );
+            }
+        }
+        let ws = list_book("3.0", "", "<template><div>a</div></div></template>", None);
+        assert_eq!(stray_deleted(ws), None);
+    }
+
+    /// A finding whose position or name does not match the bytes there is
+    /// left, not repaired somewhere else.
+    #[test]
+    fn a_finding_that_does_not_name_the_end_tag_is_left() {
+        let ws = list_book("2.0", "", "<div>a</div></div><p>b</p>", None);
+        let report = ws.detect().unwrap();
+        let mut moved = report.clone();
+        let m = moved
+            .messages
+            .iter_mut()
+            .find(|m| m.xml_error.is_some())
+            .unwrap();
+        m.position.as_mut().unwrap().column += 1;
+        assert!(stray_end_tags(&moved, &ws).is_empty());
+        let mut renamed = report.clone();
+        let m = renamed
+            .messages
+            .iter_mut()
+            .find(|m| m.xml_error.is_some())
+            .unwrap();
+        m.params[1] = "span".to_string();
+        assert!(stray_end_tags(&renamed, &ws).is_empty());
+        let mut other = report.clone();
+        let m = other
+            .messages
+            .iter_mut()
+            .find(|m| m.xml_error.is_some())
+            .unwrap();
+        m.xml_error = Some(epubveri::report::XmlErrorKind::Syntax);
+        assert!(stray_end_tags(&other, &ws).is_empty());
+        assert_eq!(stray_end_tags(&report, &ws).len(), 1);
+    }
+
+    /// The apply finds its end tags by count, and leaves the document when the
+    /// count changed or the result would not parse.
+    #[test]
+    fn a_document_changed_since_the_plan_is_left() {
+        // Not next to another `</div>`, so picking the wrong one shows.
+        let body = "<div><p>One</p></div><p>Two</p></div>";
+        for (from, to) in [
+            // One more `</div>` before it: the count changed.
+            ("<body>", "<body><div>z</div>"),
+            // The same count, but the result would not parse.
+            ("<p>Two</p>", "<p>Two</q>"),
+        ] {
+            let mut ws = list_book("2.0", "", body, None);
+            let report = ws.detect().unwrap();
+            let fix = stray_end_tags(&report, &ws).pop().unwrap();
+            let changed = ws.get_text("c.html").unwrap().replace(from, to);
+            ws.set_text("c.html", changed.clone());
+            fix.apply(&mut ws);
+            assert_eq!(ws.get_text("c.html").unwrap(), changed, "{to}");
+        }
+    }
+
+    /// Through `plan`: the proposal names its finding under a listed rule.
+    #[test]
+    fn plan_proposes_the_stray_end_tag_fix() {
+        let ws = list_book("2.0", "", "<div>a</div></div>", None);
+        let report = ws.detect().unwrap();
+        let fixes = plan(&report, &ws, Goal::Valid);
+        assert!(fixes.iter().any(|f| f.fix_id == "fix.stray_end_tag"));
+    }
+
+    #[test]
+    fn offsets_and_end_tags_are_read_as_the_parser_counts() {
+        let text = "ab\ncé</div >x</divx></div>";
+        assert_eq!(offset_of(text, 1, 1), Some(0));
+        assert_eq!(offset_of(text, 2, 3), Some(text.find("</div >").unwrap()));
+        assert_eq!(offset_of(text, 1, 4), None);
+        assert_eq!(offset_of(text, 0, 1), None);
+        assert_eq!(offset_of(text, 2, 0), None);
+        assert_eq!(offset_of(text, 3, 1), None);
+        let at = text.find("</div >").unwrap();
+        assert_eq!(end_tag_at(text, at, "div"), Some(at..at + 7));
+        assert_eq!(end_tag_at(text, at, "di"), None);
+        assert_eq!(end_tags(text, "div").len(), 2);
     }
 
     // ---- fix.wbr_epub2 -----------------------------------------------

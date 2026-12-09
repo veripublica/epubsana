@@ -95,6 +95,7 @@ grows one carefully-argued entry at a time.
 | `RSC-005` | `htm.is.custom_element_name` | AutoSafe | An `is` attribute whose value cannot be a custom element name (`is="s16"`), so it can never take effect | [Delete the attribute](#rsc-005--an-is-attribute-that-names-no-custom-element) |
 | `HTM_054` | `htm.attribute.reserved_namespace` (the XML Schema instance namespace) | AutoSafe | An `xsi:schemaLocation` hint for XML Schema validators, in a namespace EPUB 3 reserves | [Delete the attribute](#htm_054--an-xml-schema-location-hint) |
 | `SPEC-009` | `opf.content_document.not_nfc`, `opf.package.not_nfc`, `svg.not_nfc` | AutoSafe | EPUB 2 text where a letter and its mark are two characters instead of one | [Write each in its NFC form, in text only](#spec-009--epub-2-text-that-is-not-in-unicode-normalization-form-c) |
+| `RSC-016` | `content.malformed_xml` (`xml_error` = `end_tag_mismatch`) | AutoSafe | An end tag that closes no open element, so the document is not well-formed and a strict reader shows nothing | [Delete the end tag, where an HTML parser drops it too](#rsc-016--an-end-tag-that-closes-nothing) |
 
 **A note on files that are not UTF-8.** A fixer reads a markup file as UTF-8
 through `Workspace::get_text`. Each byte that is not UTF-8 is read as one private
@@ -5062,3 +5063,197 @@ documents of one book with U+2329 and U+232A.
 change, 11 through `fix.link_target` and 10 through `fix.text_nfc`, none
 reverted. 11 of them now end valid: the same 11 that stopped with epubveri
 0.55.0. In epub-test-books 6 sets change, and all 6 end valid.
+
+## RSC-016 — an end tag that closes nothing
+
+> **Written spec-first on 2026-12-09**, before the code. The case came from
+> Brandon (bindery-cli) on epubsana#10 (2026-12-04): `<div class="empty"/>
+> <div><p>Text</p></div></div>`, where Bindery deletes the last `</div>`. That
+> sample is **declined** here (see "Why an HTML parser is the witness"); the
+> reply of 2026-12-09 says so and names the case this fixer takes instead.
+> Our note to epubveri of the same day had called it the repairable case;
+> corrected by note, and epub-test-books asked for sets of both.
+> Waited on epubveri 0.57.0, which gives the kind of XML error.
+
+**Finding.** `content.malformed_xml` (RSC-016, Fatal) with
+`xml_error = end_tag_mismatch`, `params = [expected, found]`: the qualified
+name of the element still open and of the end tag that arrived instead, as the
+document spells them. `position` is the `<` of that end tag (epubveri 0.57.0
+docs; checked on Brandon's sample, `2:167`). The parser stops there: no other
+check runs on the document, and nothing after the first fault is reported.
+
+```html
+<div><p>One</p></div></div><p>Two</p>
+→
+<div><p>One</p></div><p>Two</p>
+```
+
+The kind says only that the names differ. It covers two faults that look the
+same at this point: **an end tag that closes nothing** (`found` names no open
+element), which this fixer takes, and **an end tag that closes an ancestor**
+while `expected` was never closed (`<div><p>Open</div>`), which it does not.
+Both epub-test-books samples of the kind are the second (below).
+
+**Fix** (`fix.stray_end_tag`, AutoSafe). Delete the end tag: `</`, the name,
+any whitespace, `>`. Nothing around it. One proposal per document, holding
+every end tag deleted in it (below: there can be more than the reported one).
+
+**Why it is the one repair, in XML.** XML 1.0 makes the mismatch a fatal
+error: a conforming parser stops normal processing there, so there is no tree
+past it to keep. The end tag closes no element; deleting it adds nothing and
+keeps every element as the parser built it up to that point, and every byte
+after it means what it meant. Every other candidate invents something: a
+start tag somewhere earlier for it to close (a guess at where), or reading it
+as the end of `expected` (which closes that element early and turns its own
+end tag into the next fault).
+
+**Why an HTML parser is the witness.** "Keep what the reader sees" needs a
+parser that recovers here, and XML has none. HTML does: the WHATWG
+tree-construction rules (read 2026-12-09, page dated 9 December 2026) say
+what happens to an end tag with no element of its name open. Sigil's Mend (Gumbo)
+and calibre's Fix HTML (html5-parser) rebuild a book's XHTML through an HTML5
+parser, so this is also
+the tree the editors our users have would write. The deletion is taken only
+where the HTML parser **ignores the token and does nothing else**:
+
+- `address`, `article`, `aside`, `blockquote`, `div`, `section`, `ul` and the
+  rest of that list: "If the stack of open elements does not have an element
+  in scope … with the same tag name …, this is a parse error; ignore the
+  token." `li`, `dd`, `dt` the same, in their scopes.
+- **Any other end tag**: the parser walks the stack from the current node; an
+  element of that name is popped, and a `special` element (`body`, `div`,
+  `p`, …) reached first means "ignore the token". `body` is always on the
+  stack, so with no element of that name open, the token is ignored.
+- In table and cell contexts, an end tag outside the table names is processed
+  "using the rules for the in body insertion mode", so the same holds there.
+
+That holds only if **the HTML parser's stack has no element of that name
+either**. Its stack is not the XML one. It can hold more, in three ways, and
+each declines:
+
+- **A self-closed non-void element earlier in the document.** HTML ignores
+  the `/` on `<div/>` ("as if the U+002F (/) is not present"): the div stays
+  open, and a later `</div>` closes it. That is Brandon's sample. `<script/>`,
+  `<title/>`, `<style/>`, `<textarea/>` are worse: the tokenizer switches to
+  raw text, and the rest of the document up to the matching end tag is text,
+  so the stray end tag is not a tag at all. A self-closed void element
+  (`area`, `base`, `basefont`, `bgsound`, `br`, `col`, `embed`, `frame`, `hr`,
+  `img`, `input`, `keygen`, `link`, `meta`, `param`, `source`, `track`, `wbr`)
+  is the same in both parsers.
+- **Formatting elements** (`a`, `b`, `big`, `code`, `em`, `font`, `i`,
+  `nobr`, `s`, `small`, `strike`, `strong`, `tt`, `u`). An end tag goes
+  through the adoption agency algorithm, which looks in the list of active
+  formatting elements, and HTML reopens an element from that list that its
+  own rules closed early (a `<div>` inside a `<p><b>` closes both, then
+  reopens the `b`). Proving that no such entry exists means following HTML's
+  tree construction. Declined in v1.
+- **Elements HTML inserts by itself:** `tbody` and `tr` in a table written
+  without them, and `html`, `head`, `body`.
+
+And three end tags are not ignored even with nothing open: `</p>` inserts an
+empty `<p>` ("insert an HTML element for a "p" start tag token"), `</br>` is
+read as `<br>`, and `</h1>`…`</h6>` close **any** open heading.
+
+**How the open elements are read.** epubveri names `expected` only, not the
+whole stack. So the plan deletes the reported end tag from a copy and parses
+the copy with `parse_xml` (through `PreparedDoc`, so DTD entities parse as
+they do for epubveri): the same parser and options as the detector. In the
+parsed copy, the element containing the deletion point and its ancestors are
+exactly the elements open at that point in the original, because nothing
+before it changed. `found` must name none of them.
+
+**More than one in a document.** The detector stops at the first. If the copy
+fails to parse with the same kind of error (roxmltree's
+`UnexpectedCloseTag`, which epubveri maps to `end_tag_mismatch`, not to
+`void_element_unclosed`) at a **later** offset, that end tag is the next
+candidate. It is deleted too, and the copy is parsed again, until it parses.
+Any other parse error declines the document. (The next fault is never before
+the last deletion: nothing before it changed, so the parser reads the same
+prefix again.) Every
+deleted end tag must meet every condition below; if one does not, the
+document is left alone (all or nothing: leaving one would leave the fatal).
+This reads no defect the detector would not report next, with the same parser;
+it saves the plugin a round per end tag (the calibre plugin plans again at
+most five times).
+
+**When it declines (the whole document).**
+
+- **The finding is not exactly the shape above:** another `rule`, another
+  `xml_error`, `params` not two names, no `position`, or the bytes at the
+  position are not `</` + `found` + optional whitespace + `>`. epubveri's
+  column is right on a line its entity injection lengthens (a one-line
+  document with `&nbsp;`, 2026-12-09), so this check should never fire; it is
+  there so that a column that does not map declines instead of deleting
+  something else.
+- **`found` has a prefix** (`</svg:svg>`): its name has to be resolved
+  against the namespaces in scope. v1 takes unprefixed names.
+- **The copy does not parse**, or is refused by `xmlguard`, after every
+  candidate is deleted.
+- **`found` names an element open at that point** in the parsed copy: the
+  end tag closes an ancestor (the epub-test-books samples).
+- **The end tag is not inside `<body>`, or any element around it is not in
+  the XHTML namespace** (SVG and MathML content have their own rules in HTML),
+  or is a `template`.
+- **`found` is one HTML treats differently:** `p`, `br`, `html`, `head`,
+  `body`, `form`, `template`, `table`, `caption`, `colgroup`, `col`, `tbody`,
+  `thead`, `tfoot`, `tr`, `td`, `th`, `select`, `option`, `optgroup`,
+  `frameset`, `frame`, or one of the 14 formatting elements.
+- **`found` is `h1`…`h6` and a heading is open** at that point.
+- **A self-closed non-void XHTML element starts before the end tag**, anywhere
+  in the document, `<head>` included (`text[range]` ends in `/>` and the
+  element is not in the void list).
+
+**No CSS check.** No element is removed or added: the XML tree of the
+repaired document is the tree the original's bytes already describe, and
+HTML's is the one it already builds. There is nothing for a selector to tell
+apart.
+
+**Plan and apply.** The plan holds each end tag by its ordinal among the
+document's `</found>` end tags (as `fix.wbr_epub2` picks its elements), found
+by a scan of the text for `</` + name + optional whitespace + `>`. At apply
+time the same scan runs on the current text; if the count differs, the
+document is left alone. No fixer adds or removes an end tag in a document
+that does not parse, and the text fixers that can run on it (entities, NFC,
+charset) do not write one. The apply parses the result and leaves the
+document alone if it does not parse.
+
+**Why AutoSafe.** The text and the elements are unchanged in both trees; the
+change is that a strict reader, which today shows an error or the document cut
+at the fault, shows the document. There is nothing for the reader to judge.
+
+**After the repair.** The fatal hid every other check on the document, so
+findings appear that were always there. The fix lowered the fatals, so
+`repair()` counts them as revealed, not as a rise.
+
+**Measured (2026-12-09, epubveri 0.57.0).** Before the sets, no book took it:
+
+- The shelf has no fatal (574 books, 2026-12-03).
+- epub-test-books had 2 `end_tag_mismatch` sets, both an end tag that closes
+  an ancestor (`<p>` left open before `</div>` and `</section>`). Declined.
+- Brandon's sample: declined, `<div class="empty"/>` before the end tag.
+
+So epub-test-books built six sets for it, each in EPUB 2 and EPUB 3 (#931–#936,
+#939–#944, 2026-12-09). A/B against `7714476` on the shelf and epub-test-books
+(1,624 books, every fix approved): exactly the six repairable books change, all
+from 1 fatal to no finding at all, none reverted, and epubcheck 5.4.0 passes
+each repaired copy. The six decline sets (Brandon's shape, `</p>`, `</i>`) and
+the two older ones are left. Every other book is identical: census, plan,
+outcome and repaired bytes. This is still a closure about built books: real
+samples were asked for on epubsana#10. The formatting elements are the first
+candidate to widen if the samples show them.
+
+**Tests** (through the real detector, as every new key):
+
+- Applies: `</div>` after a balanced block; `</span>` in a `<td>`; two stray
+  end tags in one document; whitespace before `>`; `</li>` and `</h2>` with
+  none open; a self-closed void element, one after the end tag, and one in
+  SVG; an element starting where the end tag was; a DTD entity on the same
+  line. Each repaired document has no fatal left.
+- Declines: Brandon's sample; both epub-test-books shapes; `</p>`, `</i>`,
+  `</tbody>`; `</h2>` inside an `<h1>`; `<style/>` in `<head>`; a prefixed end
+  tag; one inside `<svg>`, `<head>` or `<template>`; a second fault of another
+  kind after the first; a later end tag met while a void element is open
+  (`<br></span></br>`); a position or name that is not the end tag's.
+- Apply: a document whose `</found>` count changed is left alone.
+- Mutate every guard; a guard no test catches is unreachable or the test is
+  wrong.

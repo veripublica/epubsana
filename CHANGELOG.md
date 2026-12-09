@@ -10,6 +10,20 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
 ## [Unreleased]
 
+### Added
+
+- `fix.stray_end_tag` (AutoSafe) deletes an end tag that closes no element,
+  such as the second `</div>` in `<div><p>One</p></div></div>`. The document
+  is not well-formed XML, so a strict reader shows an error or the document cut
+  short. Deleting the end tag changes no element and no text. It is deleted only
+  where an HTML parser drops the same tag, so the result is also what the Sigil
+  and calibre editors would build. A document with more than one such end tag
+  is repaired in one step. It declines when anything earlier makes the two
+  parsers differ, for example a self-closed `<div class="empty"/>` before the end
+  tag (HTML leaves that div open). It also declines `</p>`, `</br>`, headings,
+  table elements and formatting elements such as `</i>`. Reported by
+  VirInvictus on #10; tested on sets epub-test-books built for it.
+
 ### Changed
 
 - epubveri 0.57.0 and styloria 0.25.0 are the new floors. epubveri now tells
