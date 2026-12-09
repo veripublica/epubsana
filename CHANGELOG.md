@@ -8,6 +8,15 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Changed
+
+- epubveri 0.58.0 is the new floor. It reports what an EPUB 2 style sheet
+  holds beyond CSS2 as an error (CSS-008, under twelve `css.css2.*` rule
+  keys), so some EPUB 2 books that ended valid no longer do. No fixer reads
+  these findings yet, and repairs do not change.
+
 ## [0.51.0] - 2026-12-09
 
 ### Added

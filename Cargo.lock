@@ -72,9 +72,9 @@ dependencies = [
 
 [[package]]
 name = "epubveri"
-version = "0.57.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01a3bbe7ecff560e95c042acbeef21c35decdba4f83cbb7bcb269827d4c38542"
+checksum = "4b27f8b2f93b0c62461a315b933b8f0f54cf93e519d3daee5bd93203aec61330"
 dependencies = [
  "flate2",
  "roxmltree",

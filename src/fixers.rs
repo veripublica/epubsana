@@ -15804,7 +15804,7 @@ mod tests {
     #[test]
     fn a_latin1_stylesheet_is_transcoded() {
         let baseline = finding_keys(&plain_book());
-        let css = b"@charset \"ISO-8859-1\";\np::before { content: \"caf\xe9\" }";
+        let css = b"@charset \"ISO-8859-1\";\np:before { content: \"caf\xe9\" }";
         let ws = with_entry(&plain_book(), "s.css", css);
         let fixes = charset_fixes(&ws.detect().unwrap(), &ws);
         assert_eq!(fixes.len(), 1);
@@ -15818,7 +15818,7 @@ mod tests {
         let ws = apply_charset(ws);
         assert_eq!(
             ws.raw("s.css").unwrap(),
-            "@charset \"UTF-8\";\np::before { content: \"café\" }".as_bytes()
+            "@charset \"UTF-8\";\np:before { content: \"café\" }".as_bytes()
         );
         assert_eq!(finding_keys(&ws), baseline);
     }
