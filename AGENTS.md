@@ -236,9 +236,10 @@ about books unlike those. A zero means only that this library holds no such case
 | 2026-12-04, 0.47.0 → 0.48.0 | 574 | Every fix approved, with epubveri 0.55.0: plan, outcomes and repaired bytes unchanged in every book. epubveri reports new errors in some (`target` on a link in EPUB 2, and text not in Unicode Normalization Form C), so 11 books no longer end valid. In the 908 of 914 epub-test-books sets (at `eae787a1`) that load, the plan changes in 3: one finding was false and is gone, and two manifest items with `href="?x"` are now reported under another rule and left alone. |
 | 2026-12-04, 0.48.0 → 0.49.0 | 574 | Every fix approved: 21 books change, 11 through the new `fix.link_target` and 10 through the new `fix.text_nfc`, none reverted, and 11 more books end valid. In the 908 of 914 epub-test-books sets (at `eae787a1`) that load, 6 change and all 6 end valid. On copies of the books with one byte that is not UTF-8 written into each of 23,774 chapters, 0.49.0 keeps the byte in all 2,505 chapters it edits; the code before the fix lost it in all 2,502 it edited. |
 | 2026-12-05, 0.49.0 → 0.50.0 | 575 | Every fix approved, with epubveri 0.56.0 and styloria 0.24.0: findings, plan, outcomes and repaired bytes unchanged in every book. In the 908 of 914 epub-test-books sets (at `eae787a1`) that load, 2 change, both repaired by a new or widened fix (`direction-inherit`, `button-is-no-hyphen`). On copies upgraded by epublift (repair, upgrade, repair), the new and widened fixes repair 48 findings in 9 of the 12 books that carry these errors, none reverted. |
+| 2026-12-09, 0.50.0 → 0.51.0 | 1,624 (shelf and epub-test-books) | Every fix approved, measured one step at a time. With epubveri 0.57.0 and styloria 0.25.0 alone: findings, plan, outcomes and repaired bytes unchanged in every book. With the new `fix.stray_end_tag`: exactly six books change, the epub-test-books sets built for it, each from one fatal to no finding, none reverted; the sets it must decline are left. No shelf book has the shape. |
 
-Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.50.0,
-`cargo test --workspace` passes 658 tests. `examples/fuzz.rs` corrupts two defective
+Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.51.0,
+`cargo test --workspace` passes 665 tests. `examples/fuzz.rs` corrupts two defective
 seed books and runs each result through `repair()` with every fix approved, looking
 for panics.
 
