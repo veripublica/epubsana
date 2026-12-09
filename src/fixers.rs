@@ -14021,6 +14021,7 @@ mod tests {
             params: Vec::new(),
             element_path: None,
             violation_kind: None,
+            xml_error: None,
         }
     }
 

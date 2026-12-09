@@ -8,6 +8,16 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Changed
+
+- epubveri 0.57.0 and styloria 0.25.0 are the new floors. epubveri now tells
+  which XML error each `*.malformed_xml` finding is (`Message.xml_error`); no
+  fixer reads it yet, and repairs do not change.
+- serde 1.0.230 (1.0.229 was yanked) and serde_json 1.0.157 (RUSTSEC-2026-0649,
+  -0650, -0659; epubsana only writes JSON, it never parses it) in the lock.
+
 ## [0.50.0] - 2026-12-05
 
 ### Added
