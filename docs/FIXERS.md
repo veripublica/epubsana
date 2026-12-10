@@ -96,6 +96,7 @@ grows one carefully-argued entry at a time.
 | `HTM_054` | `htm.attribute.reserved_namespace` (the XML Schema instance namespace) | AutoSafe | An `xsi:schemaLocation` hint for XML Schema validators, in a namespace EPUB 3 reserves | [Delete the attribute](#htm_054--an-xml-schema-location-hint) |
 | `SPEC-009` | `opf.content_document.not_nfc`, `opf.package.not_nfc`, `svg.not_nfc` | AutoSafe | EPUB 2 text where a letter and its mark are two characters instead of one | [Write each in its NFC form, in text only](#spec-009--epub-2-text-that-is-not-in-unicode-normalization-form-c) |
 | `RSC-016` | `content.malformed_xml` (`xml_error` = `end_tag_mismatch`) | AutoSafe | An end tag that closes no open element, so the document is not well-formed and a strict reader shows nothing | [Delete the end tag, where an HTML parser drops it too](#rsc-016--an-end-tag-that-closes-nothing) |
+| `CSS-008` | `css.css2.value` (a border shorthand with `currentColor`) | AutoSafe | An EPUB 2 style sheet writes `currentColor` in `border`, `border-top`, `border-right`, `border-bottom` or `border-left`; the keyword is not CSS2 | [Delete the keyword: the shorthand already sets the colour to the text colour without it](#css-008--currentcolor-in-a-border-shorthand-epub-2) |
 
 **A note on files that are not UTF-8.** A fixer reads a markup file as UTF-8
 through `Workspace::get_text`. Each byte that is not UTF-8 is read as one private
@@ -5257,3 +5258,102 @@ candidate to widen if the samples show them.
 - Apply: a document whose `</found>` count changed is left alone.
 - Mutate every guard; a guard no test catches is unreachable or the test is
   wrong.
+
+---
+
+## CSS-008 — `currentColor` in a border shorthand (EPUB 2)
+
+> **Written spec-first on 2026-12-10**, before the code, after epubveri 0.58.0
+> began reporting what an EPUB 2 style sheet holds beyond CSS2.
+
+**Finding.** `CSS-008` / `css.css2.value`, **error**, EPUB 2 only (manifest
+`text/css` style sheets and `<style>`; never a `style` attribute). `params` =
+`[property, value]`, or with a third `page` / `font-face` inside an at-rule.
+`position` is the first character of the value. epubveri gives **one finding
+per fact per file**: a second `border-top: currentColor none 0` in the same
+file is not reported until the first is gone. OPF 2.0.1 § 1.4.1.2 and OPS
+2.0.1 § 1.3.7 make a style sheet CSS 2.0. `currentColor` is CSS Color 3's
+keyword. CSS2 has no keyword for the text colour.
+
+**Fix** (`fix.border_current_color`, AutoSafe). In every declaration of the
+file whose property (any case) and value (as written, without `!important`) a
+finding names, delete the `currentColor` token and the whitespace after it, or before it when
+it is the last token: `border-top: currentColor none 0` becomes `border-top:
+none 0`. `!important` stays. One proposal per file.
+
+**Why it's safe: the declaration means the same thing without the keyword.** A
+shorthand sets every property it covers; an omitted value is set to its
+initial value (CSS2 § 1.3.3, and the same in CSS Backgrounds 3 § 4.4). The initial
+value of `border-top-color` and the other three is "the value of the 'color'
+property" in CSS2 § 8.5.2, and `currentcolor` in CSS Backgrounds 3 § 3.1. So
+in both, `border-top: none 0` gives `border-top-color` the same value as
+`border-top: currentColor none 0`, whatever else the cascade holds: the
+shorthand writes all three longhands either way. A reader sees nothing new.
+This is the one repair: the keyword cannot be spelled in CSS2, and leaving it
+out is how CSS2 says it.
+
+**Not taken.**
+
+- **`border-color: currentColor` and the `border-*-color` longhands.** Without
+  the keyword nothing is left; deleting the declaration is equal only where no
+  other rule sets that colour, which is a cascade question.
+- **`outline`.** CSS2's initial `outline-color` is `invert`, not the text
+  colour, so leaving the keyword out changes the outline.
+- **A value whose only token is `currentColor`** (`border: currentColor`): the
+  keyword cannot just go. Writing `border: medium none` would be equal, but no
+  book has it; not built.
+
+**When it declines** (that declaration is left):
+
+- no finding in the file names its property and value, or its name is not one
+  of the five shorthands, in any case;
+- its value holds no `currentColor` identifier, or nothing else;
+- the value as written holds a comment, which the deletion could cut into;
+- with the first `currentColor` deleted, styloria's
+  `css2_declaration_departures` (what epubveri reads) still finds something
+  outside CSS2 in the declaration (a second `currentColor`, `1rem`): the
+  rewrite would not clear the finding;
+- the file does not decode losslessly, or the `<style>` is not one text node
+  spelled as written (`inline_style_ranges`).
+
+**Plan and apply.** The proposal records the ordinals of the declarations to
+rewrite among the file's taken declarations (every declaration the checks
+above, but the position, would take). At apply the file is read again; when
+the number of taken declarations has changed, the file is left alone.
+
+**Tests** (through the real detector; mutate every guard):
+
+- an EPUB 2 sheet with `border-top: currentColor none 0` and
+  `border-bottom: 1px solid currentColor !important`: both rewritten, the
+  findings go, nothing else changes;
+- the same in a `<style>`;
+- left: `border-color: currentColor`, `border-top-color: currentColor`,
+  `outline: currentColor solid`, `border: currentColor`,
+  `border: currentColor currentColor solid`, `border: currentColor/**/solid`,
+  `border: currentColor solid 1rem`, and one inside `@page`;
+- left: the finding under another rule key, or naming another property or
+  value; a sheet
+  that does not decode losslessly; a `<style>` holding `&amp;`;
+- a sheet changed between plan and apply: left alone.
+
+A declaration inside any at-rule's nested rules is taken too: the deletion
+means the same wherever it stands. epubveri reports none inside `@supports` or
+a nested `@media` under `css.css2.value` (it reports the at-rule), so such a
+declaration is rewritten only when the same property and value is reported
+elsewhere in the file.
+
+**Found while measuring (2026-12-10).** The first build picked the declaration
+the finding's `position` named. In 18 of the 31 books it repaired (12 outside
+epublift's backup copies on the shelf), the same finding came back at a later
+line: the file's second copy of the declaration, hidden by
+one-finding-per-fact. Matching on the finding's `params` instead repairs every
+copy in one step.
+
+**Measured after building (2026-12-10, epubveri 0.58.0).** 1,635 books: the
+shelf (573, epublift's backup copies included) and epub-test-books (1,062 at
+`137d068c`), every fix approved, against the same code without this fixer. 31
+books change, all on the shelf: 32 proposals, all applied, none reverted. 56
+`css.css2.value` findings go, and no other count moves. 11 books end valid (9
+outside the backup copies). No other proposal changes. Applied alone, each
+of the 32 rewritten files differs from its original only by the deleted
+keyword and its whitespace, on 164 lines. No reader opened them.

@@ -10,6 +10,16 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
 ## [Unreleased]
 
+### Added
+
+- `fix.border_current_color` (AutoSafe) deletes `currentColor` from a border
+  shorthand in an EPUB 2 style sheet: `border-top: currentColor none 0`
+  becomes `border-top: none 0`. EPUB 2 style sheets are CSS2, which has no
+  such keyword, and a border shorthand that leaves its colour out already
+  takes the text colour, in CSS2 and CSS3 alike. So the rendering does not
+  change. It declines `border-color: currentColor`, `outline`, and a value
+  that would still not be CSS2 after the deletion.
+
 ### Changed
 
 - epubveri 0.58.0 is the new floor. It reports what an EPUB 2 style sheet

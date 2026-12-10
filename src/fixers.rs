@@ -140,6 +140,7 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(image_media_type(report, ws));
     fixes.extend(font_face_missing_target(report, ws));
     fixes.extend(css_unterminated(report, ws));
+    fixes.extend(border_current_color(report, ws));
     fixes.extend(css_missing_image(report, ws));
     fixes.extend(css_direction_ltr(report, ws));
     fixes.extend(navdoc_empty_navs(report, ws));
@@ -191,6 +192,7 @@ pub fn handled_rules() -> &'static [&'static str] {
     &[
         "content.malformed_xml",
         "css.charset.not_utf8_or_utf16",
+        "css.css2.value",
         "css.encoding.utf32",
         "css.font_face.missing_target",
         "css.property.direction_or_bidi",
@@ -10150,6 +10152,238 @@ fn direction_drops_in(css: &str, items: &[styloria::BlockItem<'_>], out: &mut Ve
     }
 }
 
+/// [`border_current_color`]'s rule: a value outside CSS2 in an EPUB 2 style sheet.
+const CSS2_VALUE_RULE: &str = "css.css2.value";
+
+/// The shorthands whose colour, left out, is the text colour in CSS2 as in CSS3.
+/// `outline` is not one: CSS2's initial `outline-color` is `invert`.
+const BORDER_SHORTHANDS: [&str; 5] = [
+    "border",
+    "border-top",
+    "border-right",
+    "border-bottom",
+    "border-left",
+];
+
+/// `CSS-008` / `css.css2.value` on a border shorthand that writes
+/// `currentColor`, which CSS2 does not have. Deleting the keyword leaves the
+/// colour at its initial value, which is the text colour in CSS2 (§ 8.5.2) and
+/// in CSS Backgrounds 3, so the declaration means the same thing
+/// (`docs/FIXERS.md`). Only the declarations whose property and value a
+/// finding names; picked at apply by their ordinal among the file's
+/// [`taken_current_colors`].
+fn border_current_color(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    // epubveri gives one finding per fact per file: a finding stands for
+    // every declaration of that property and value in the file.
+    let mut by_file: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for m in &report.messages {
+        if m.rule != Some(CSS2_VALUE_RULE) {
+            continue;
+        }
+        let (Some(file), [property, value, ..]) = (m.location.as_deref(), m.params.as_slice())
+        else {
+            continue;
+        };
+        by_file
+            .entry(file)
+            .or_default()
+            .push((property.as_str(), value.as_str()));
+    }
+
+    let mut fixes = Vec::new();
+    for (file, facts) in by_file {
+        if !ws.text_round_trips(file) {
+            continue;
+        }
+        let Some(text) = ws.get_text(file) else {
+            continue;
+        };
+        let taken = taken_current_colors(file, &text);
+        let picks: Vec<usize> = taken
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                facts.iter().any(|&(property, value)| {
+                    t.name.eq_ignore_ascii_case(property) && t.value == value
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let Some(&first) = picks.first() else {
+            continue;
+        };
+        let n = picks.len();
+        let total = taken.len();
+        let TakenColor { decl, edit, .. } = &taken[first];
+        let example = format!(
+            "{} → {}",
+            text[decl.clone()].trim_end_matches(';').trim_end(),
+            apply_edits(
+                &text[decl.clone()],
+                vec![MetaEdit {
+                    range: edit.range.start - decl.start..edit.range.end - decl.start,
+                    replacement: String::new(),
+                }],
+            )
+            .trim_end_matches(';')
+            .trim_end()
+        );
+        let file_for_apply = file.to_string();
+        fixes.push(ProposedFix {
+            fix_id: "fix.border_current_color",
+            addresses_id: "CSS-008".to_string(),
+            addresses_rule: Some(CSS2_VALUE_RULE),
+            addresses_severity: addressed_severity(report, "CSS-008", Some(CSS2_VALUE_RULE)),
+            tier: Tier::AutoSafe,
+            title: format!(
+                "Delete `currentColor` from {n} border declaration{} in {file}",
+                if n == 1 { "" } else { "s" }
+            ),
+            rationale: "An EPUB 2 style sheet is CSS2, which has no `currentColor`. A border \
+                 shorthand that leaves its colour out sets it to the initial value, which is \
+                 the text colour in CSS2 and in CSS3 alike, so the declaration means the same \
+                 without the keyword and a reader sees nothing new."
+                .to_string(),
+            preview: vec![Change {
+                path: file.to_string(),
+                note: if n == 1 {
+                    example
+                } else {
+                    format!("{example}, and {} more like it", n - 1)
+                },
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                let Some(text) = ws.get_text(&file_for_apply) else {
+                    return;
+                };
+                let taken = taken_current_colors(&file_for_apply, &text);
+                if taken.len() != total {
+                    return;
+                }
+                let edits = picks.iter().map(|&i| taken[i].edit.clone()).collect();
+                ws.set_text(&file_for_apply, apply_edits(&text, edits));
+            }),
+        });
+    }
+    fixes
+}
+
+/// A border shorthand whose `currentColor` can go: its name and value as
+/// written (without `!important`), its span and the deletion, both in the
+/// file's text.
+struct TakenColor {
+    name: String,
+    value: String,
+    decl: Range<usize>,
+    edit: MetaEdit,
+}
+
+/// Every [`TakenColor`] in `file`, in file order. In a markup document, only
+/// the `<style>`s spelled as written ([`inline_style_ranges`]).
+fn taken_current_colors(file: &str, text: &str) -> Vec<TakenColor> {
+    let ranges = if is_markup_entry(file) {
+        inline_style_ranges(text)
+    } else {
+        std::iter::once(0..text.len()).collect()
+    };
+    let mut out = Vec::new();
+    for at in ranges {
+        let css = &text[at.clone()];
+        let (sheet, _) = styloria::parse_stylesheet(css);
+        let mut found = Vec::new();
+        for r in &sheet.rules {
+            current_colors_in_rule(css, &r.node, &mut found);
+        }
+        out.extend(found.into_iter().map(|t| TakenColor {
+            decl: t.decl.start + at.start..t.decl.end + at.start,
+            edit: MetaEdit {
+                range: t.edit.range.start + at.start..t.edit.range.end + at.start,
+                replacement: t.edit.replacement,
+            },
+            ..t
+        }));
+    }
+    out
+}
+
+/// The declarations of a style rule, and of the rules nested in an at-rule:
+/// the deletion means the same wherever the declaration stands.
+fn current_colors_in_rule(css: &str, rule: &styloria::Rule<'_>, out: &mut Vec<TakenColor>) {
+    match rule {
+        styloria::Rule::Qualified(q) => {
+            for item in &q.block.node {
+                if let styloria::BlockItem::Declaration(d) = item
+                    && let Some(edit) = current_color_deletion(css, d)
+                    && let (Some(first), Some(last)) = (d.node.value.first(), d.node.value.last())
+                {
+                    out.push(TakenColor {
+                        name: d.node.name.to_string(),
+                        value: css[first.span.start..last.span.end].to_string(),
+                        decl: d.span.start..d.span.end,
+                        edit,
+                    });
+                }
+            }
+        }
+        styloria::Rule::At(a) => {
+            for item in a.block.iter().flat_map(|b| &b.node) {
+                if let styloria::BlockItem::Rule(r) = item {
+                    current_colors_in_rule(css, &r.node, out);
+                }
+            }
+        }
+    }
+}
+
+/// The deletion of `currentColor` from `d`, with the whitespace after it (or
+/// before it, when it comes last), where `d` is a border shorthand holding
+/// that identifier and something else, its value holds no comment, and the
+/// declaration without it is CSS2 as styloria reads it.
+fn current_color_deletion(
+    css: &str,
+    d: &styloria::Spanned<styloria::Declaration<'_>>,
+) -> Option<MetaEdit> {
+    if !BORDER_SHORTHANDS
+        .iter()
+        .any(|p| d.node.name.eq_ignore_ascii_case(p))
+    {
+        return None;
+    }
+    let v = &d.node.value;
+    let raw = css.get(v.first()?.span.start..v.last()?.span.end)?;
+    if raw.contains("/*") {
+        return None;
+    }
+    let is_space = |c: &styloria::Spanned<styloria::ComponentValue<'_>>| {
+        matches!(
+            c.node,
+            styloria::ComponentValue::Token(styloria::Token::Whitespace)
+        )
+    };
+    // A second `currentColor` is still there after the deletion, and the
+    // CSS2 check below declines it.
+    let (i, keyword) = v.iter().enumerate().find(|(_, c)| {
+        matches!(&c.node, styloria::ComponentValue::Token(styloria::Token::Ident(n))
+            if n.eq_ignore_ascii_case("currentcolor"))
+    })?;
+    let range = match v[i + 1..].iter().find(|c| !is_space(c)) {
+        Some(next) => keyword.span.start..next.span.start,
+        None => v[..i].iter().rfind(|c| !is_space(c))?.span.end..keyword.span.end,
+    };
+    let mut rewritten = css[d.span.start..range.start].to_string();
+    rewritten.push_str(&css[range.end..d.span.end]);
+    let (items, _) = styloria::parse_block_contents(&rewritten);
+    let [styloria::BlockItem::Declaration(after)] = items.as_slice() else {
+        return None;
+    };
+    styloria::css2_declaration_departures(after)
+        .is_empty()
+        .then(|| MetaEdit {
+            range,
+            replacement: String::new(),
+        })
+}
+
 /// `CSS-008` / `css.stylesheet.unterminated`: a `{` the stylesheet never
 /// closes. Appends one `}` per open block at the end of the text, which is
 /// where CSS Syntax already closes them (§5.4), so a reader sees nothing new.
@@ -15721,6 +15955,171 @@ mod tests {
         assert_eq!(fixes[0].addresses_severity, r.messages[0].severity);
         r.messages[0].location = Some("nav.xhtml".to_string());
         assert!(viewport_name_case(&r, &ws).is_empty());
+    }
+
+    // ---- fix.border_current_color ----------------------------------------
+
+    /// The `fix.border_current_color` proposals for `ws`, after checking that
+    /// the fixture draws `css.css2.value` at all.
+    fn current_color_fixes(ws: &Workspace) -> Vec<ProposedFix> {
+        let report = ws.detect().unwrap();
+        assert!(
+            report
+                .messages
+                .iter()
+                .any(|m| m.rule == Some(CSS2_VALUE_RULE)),
+            "the fixture draws no css.css2.value"
+        );
+        border_current_color(&report, ws)
+    }
+
+    /// Every shorthand, any case, `!important`, inside `@media`, and a second
+    /// declaration epubveri does not report again (one finding per fact per
+    /// file): the keyword goes with its whitespace, the findings with it, and
+    /// nothing else moves.
+    #[test]
+    fn current_color_is_deleted_from_a_border_shorthand() {
+        let baseline = finding_keys(&plain_book());
+        let css = "p { margin: 0 }\nh1 { border-top: currentColor none 0; border-bottom: 1px solid currentColor !important }\n@media print { h2 { BORDER: CurrentColor dotted } h3 { border-left: thin currentColor solid; border-right: currentColor 1px } }\nh4 { border-top: currentColor none 0 }";
+        let mut ws = br_book(css.as_bytes(), "", "<body><p>one</p></body>", &[]);
+        let mut fixes = current_color_fixes(&ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].fix_id, "fix.border_current_color");
+        assert_eq!(fixes[0].tier, Tier::AutoSafe);
+        assert_eq!(
+            fixes[0].preview[0].note,
+            "border-top: currentColor none 0 → border-top: none 0, and 5 more like it"
+        );
+        fixes.remove(0).apply(&mut ws);
+        assert_eq!(
+            ws.get_text("s.css").unwrap(),
+            "p { margin: 0 }\nh1 { border-top: none 0; border-bottom: 1px solid !important }\n@media print { h2 { BORDER: dotted } h3 { border-left: thin solid; border-right: 1px } }\nh4 { border-top: none 0 }"
+        );
+        assert_eq!(finding_keys(&ws), baseline);
+    }
+
+    /// In a `<style>`, reported on the markup document, and read as CSS on
+    /// its own (the `'` in the comment before it would open a string in the file
+    /// read whole).
+    #[test]
+    fn current_color_is_deleted_in_a_style_element() {
+        let baseline = finding_keys(&plain_book());
+        let mut ws = br_book(
+            b"p { margin: 0 }",
+            "<!-- it's --><style type=\"text/css\">p { border: currentColor solid 1px }</style>",
+            "<body><p>one</p></body>",
+            &[],
+        );
+        let mut fixes = current_color_fixes(&ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].preview[0].path, "c.xhtml");
+        fixes.remove(0).apply(&mut ws);
+        assert!(
+            ws.get_text("c.xhtml")
+                .unwrap()
+                .contains("<style type=\"text/css\">p { border: solid 1px }</style>")
+        );
+        assert_eq!(finding_keys(&ws), baseline);
+    }
+
+    /// Reported, and left: a longhand, `outline`, the keyword alone or twice,
+    /// a comment in the value, something else outside CSS2 in it, `@page`.
+    #[test]
+    fn current_color_is_left_where_deleting_it_is_not_the_repair() {
+        for decl in [
+            "p { border-color: currentColor }",
+            "p { border-top-color: currentColor }",
+            "p { outline: currentColor solid }",
+            "p { border: currentColor }",
+            "p { border: currentColor currentColor solid }",
+            "p { border: currentColor/**/solid }",
+            "p { border: currentColor solid 1rem }",
+            "@page { border: currentColor solid }",
+        ] {
+            let ws = br_book(decl.as_bytes(), "", "<body><p>one</p></body>", &[]);
+            assert!(current_color_fixes(&ws).is_empty(), "{decl}");
+        }
+    }
+
+    /// Dispatched on `css.css2.value` alone: the same finding under another
+    /// key proposes nothing.
+    #[test]
+    fn current_color_is_left_under_another_rule() {
+        let ws = br_book(
+            b"p { border: currentColor solid }",
+            "",
+            "<body><p>one</p></body>",
+            &[],
+        );
+        let mut report = ws.detect().unwrap();
+        assert_eq!(border_current_color(&report, &ws).len(), 1);
+        for m in &mut report.messages {
+            m.rule = Some("css.other");
+        }
+        assert!(border_current_color(&report, &ws).is_empty());
+    }
+
+    /// A sheet that does not decode losslessly, and a `<style>` not spelled
+    /// as it reads, are left.
+    #[test]
+    fn current_color_is_left_where_the_text_is_not_the_bytes() {
+        let ws = br_book(
+            b"/* caf\xe9 */ p { border: currentColor solid }",
+            "",
+            "<body><p>one</p></body>",
+            &[],
+        );
+        assert!(current_color_fixes(&ws).is_empty());
+        let ws = br_book(
+            b"p { margin: 0 }",
+            "<style type=\"text/css\">p { border: currentColor solid } /* &amp; */</style>",
+            "<body><p>one</p></body>",
+            &[],
+        );
+        assert!(current_color_fixes(&ws).is_empty());
+    }
+
+    /// Only the declarations whose property and value a finding names: a
+    /// finding naming another value, nothing.
+    #[test]
+    fn current_color_is_left_where_no_finding_names_it() {
+        let ws = br_book(
+            b"p { border: currentColor solid }",
+            "",
+            "<body><p>one</p></body>",
+            &[],
+        );
+        let report = ws.detect().unwrap();
+        assert_eq!(border_current_color(&report, &ws).len(), 1);
+        let named = |property: &str, value: &str| {
+            let mut report = report.clone();
+            for m in &mut report.messages {
+                if m.rule == Some(CSS2_VALUE_RULE) {
+                    m.params = vec![property.to_string(), value.to_string()];
+                }
+            }
+            border_current_color(&report, &ws).len()
+        };
+        assert_eq!(named("BORDER", "currentColor solid"), 1);
+        assert_eq!(named("border", "currentColor dotted"), 0);
+        assert_eq!(named("border-top", "currentColor solid"), 0);
+    }
+
+    /// A sheet that gained a taken declaration since the plan is left alone.
+    #[test]
+    fn a_sheet_changed_since_the_current_color_plan_is_left() {
+        let ws = br_book(
+            b"p { border: currentColor solid }",
+            "",
+            "<body><p>one</p></body>",
+            &[],
+        );
+        let mut fixes = current_color_fixes(&ws);
+        let mut ws = ws;
+        let changed = "p { border: currentColor solid }\nq { border: currentColor solid }";
+        ws.set_text("s.css", changed.to_string());
+        fixes.remove(0).apply(&mut ws);
+        assert_eq!(ws.get_text("s.css").unwrap(), changed);
     }
 
     // ---- fix.charset_label / fix.charset_transcode --------------------

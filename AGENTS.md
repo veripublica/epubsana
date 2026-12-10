@@ -33,7 +33,7 @@ result and reports what changed.
   package and epublift. The same book with the same approvals comes back byte for
   byte the same from each.
 
-There are 74 fixers. Three act on findings below error severity
+There are 75 fixers. Three act on findings below error severity
 (`opf.metadata.empty_element`, `opf.manifest_item.non_preferred_media_type`,
 `opf.guide.duplicate_reference`), so they clear findings without moving the error
 count.
@@ -238,6 +238,7 @@ about books unlike those. A zero means only that this library holds no such case
 | 2026-12-05, 0.49.0 → 0.50.0 | 575 | Every fix approved, with epubveri 0.56.0 and styloria 0.24.0: findings, plan, outcomes and repaired bytes unchanged in every book. In the 908 of 914 epub-test-books sets (at `eae787a1`) that load, 2 change, both repaired by a new or widened fix (`direction-inherit`, `button-is-no-hyphen`). On copies upgraded by epublift (repair, upgrade, repair), the new and widened fixes repair 48 findings in 9 of the 12 books that carry these errors, none reverted. |
 | 2026-12-09, 0.50.0 → 0.51.0 | 1,624 (shelf and epub-test-books) | Every fix approved, measured one step at a time. With epubveri 0.57.0 and styloria 0.25.0 alone: findings, plan, outcomes and repaired bytes unchanged in every book. With the new `fix.stray_end_tag`: exactly six books change, the epub-test-books sets built for it, each from one fatal to no finding, none reverted; the sets it must decline are left. No shelf book has the shape. |
 | 2026-12-10, 0.51.0 → epubveri 0.58.0 | 1,635 (shelf and epub-test-books at `137d068c`) | Every fix approved: plan, outcomes and repaired bytes unchanged in every book, none reverted. epubveri now reports EPUB 2 style sheets that go beyond CSS2, so findings change in 314 books, all under `css.css2.*`; in 5 of them a few appear only after `fix.package_version` makes the book EPUB 2, and are counted as revealed. 142 shelf books and 54 epub-test-books sets that ended valid no longer do. |
+| 2026-12-10, with `fix.border_current_color` | 1,635 (shelf and epub-test-books at `137d068c`) | Every fix approved, against the same code without it. 31 shelf books change: `currentColor` goes from 32 style sheets' border shorthands, none reverted, 56 `css.css2.value` findings go and no other count moves, and 11 books end valid. Applied alone, each rewritten file differs from its original only by the deleted keyword and its whitespace. |
 
 Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.51.0,
 `cargo test --workspace` passes 665 tests. `examples/fuzz.rs` corrupts two defective
