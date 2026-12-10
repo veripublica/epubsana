@@ -97,6 +97,10 @@ grows one carefully-argued entry at a time.
 | `SPEC-009` | `opf.content_document.not_nfc`, `opf.package.not_nfc`, `svg.not_nfc` | AutoSafe | EPUB 2 text where a letter and its mark are two characters instead of one | [Write each in its NFC form, in text only](#spec-009--epub-2-text-that-is-not-in-unicode-normalization-form-c) |
 | `RSC-016` | `content.malformed_xml` (`xml_error` = `end_tag_mismatch`) | AutoSafe | An end tag that closes no open element, so the document is not well-formed and a strict reader shows nothing | [Delete the end tag, where an HTML parser drops it too](#rsc-016--an-end-tag-that-closes-nothing) |
 | `CSS-008` | `css.css2.value` (a border shorthand with `currentColor`) | AutoSafe | An EPUB 2 style sheet writes `currentColor` in `border`, `border-top`, `border-right`, `border-bottom` or `border-left`; the keyword is not CSS2 | [Delete the keyword: the shorthand already sets the colour to the text colour without it](#css-008--currentcolor-in-a-border-shorthand-epub-2) |
+| `CSS-008` | `css.css2.selector` (`pseudo_element`) | AutoSafe | An EPUB 2 style sheet writes `::before`, `::after`, `::first-line` or `::first-letter`; CSS2 writes a pseudo-element with one colon | [Write it with one colon, which every reader takes as the same pseudo-element](#css-008--a-css2-pseudo-element-written-with-two-colons-epub-2) |
+| `CSS-008` | `css.css2.value` (`grey`, `overflow: unset`) | AutoSafe | An EPUB 2 style sheet writes `grey` or `overflow: unset`, which CSS2 does not have | [Write CSS2's word for the same value: `gray`, `visible`](#css-008--a-keyword-css2-spells-another-way-epub-2) |
+| `CSS-008` | `css.css2.at_rule_prelude` (`charset`) | AutoSafe | An EPUB 2 style sheet starts `@charset utf-8;`, with no quotes | [Quote the label](#css-008--an-unquoted-charset-label-epub-2) |
+| `CSS-008` | `css.css2.namespace` (`unused`) | ConfirmNeeded | An EPUB 2 style sheet declares `@namespace h …` and nothing in it uses `h` (calibre writes this) | [Delete the rule](#css-008--an-unused-namespace-prefix-epub-2) |
 
 **A note on files that are not UTF-8.** A fixer reads a markup file as UTF-8
 through `Workspace::get_text`. Each byte that is not UTF-8 is read as one private
@@ -5357,3 +5361,140 @@ books change, all on the shelf: 32 proposals, all applied, none reverted. 56
 outside the backup copies). No other proposal changes. Applied alone, each
 of the 32 rewritten files differs from its original only by the deleted
 keyword and its whitespace, on 164 lines. No reader opened them.
+
+---
+
+## CSS-008 — a CSS2 pseudo-element written with two colons (EPUB 2)
+
+> **Written spec-first on 2026-12-10**, before the code (Baris: "do the small
+> CSS2 repairs").
+
+**Finding.** `CSS-008` / `css.css2.selector`, **error**, EPUB 2 only. `params`
+= `[piece, "pseudo_element"]`, the piece as written (`::after`). One finding
+per fact per file.
+
+**Fix** (`fix.css2_pseudo_element`, AutoSafe). Delete the first colon of every
+`::before`, `::after`, `::first-line` and `::first-letter` (any case) in the
+file's selectors whose spelling a finding names. One proposal per file.
+
+**Why it's safe.** CSS2 writes these four pseudo-elements with one colon.
+Selectors 3 § 7 introduced `::` and says user agents "must also accept the
+previous one-colon notation for pseudo-elements introduced in CSS levels 1 and
+2 (namely, :first-line, :first-letter, :before and :after)". So both spellings
+select the same thing in every reader.
+
+**Not taken.** Any other pseudo-element (`::selection`, `::marker`): it has no
+one-colon form, and written with one colon it is an unknown pseudo-class that
+drops the whole rule.
+
+**When it declines.** The piece is not one of the four; the file does not
+decode losslessly, or the `<style>` is not spelled as written. The pieces are
+found where styloria's `css2_departures` (what epubveri reads) reports them,
+and picked at apply by ordinal among the file's four-name departures; a
+changed count leaves the file.
+
+---
+
+## CSS-008 — a keyword CSS2 spells another way (EPUB 2)
+
+> **Written spec-first on 2026-12-10**, before the code.
+
+**Finding.** `CSS-008` / `css.css2.value`, **error**, EPUB 2 only, `params` =
+`[property, value]`. One finding per fact per file.
+
+**Fix** (`fix.css2_keyword`, AutoSafe). In every declaration of the file whose
+property and value a finding names, rewrite:
+
+- `grey` → `gray`. CSS Color 3 § 4.3 added `grey` as the same colour as
+  CSS2's `gray` (#808080). Where `grey` is not a colour (a font family) it is
+  valid CSS2 already, so the finding is about something else that the rewrite
+  leaves, and the CSS2 check below declines it. No property list is kept.
+- `overflow: unset` → `overflow: visible`. `unset` is `initial` for a property
+  that is not inherited (CSS Cascade 3 § 7.3.3), `overflow` is not, and its
+  initial value is `visible` (CSS2 § 11.1.1). The value must be that one word.
+
+`!important` stays. The declaration is taken only if, rewritten, styloria's
+`css2_declaration_departures` finds nothing outside CSS2 in it.
+
+**When it declines.** No finding names the declaration; the rewrite is not
+CSS2 (`border: grey solid 1rem`); `unset` in any property but `overflow`
+(`visibility: unset` is inherited, so `unset` there is `inherit`); the file does not decode losslessly or the
+`<style>` is not spelled as written. A changed count at apply leaves the file.
+
+---
+
+## CSS-008 — an unquoted `@charset` label (EPUB 2)
+
+> **Written spec-first on 2026-12-10**, before the code.
+
+**Finding.** `CSS-008` / `css.css2.at_rule_prelude`, **error**, EPUB 2 only,
+`params` = `["charset", prelude]`. Two shelf books start a style sheet with
+`@charset utf-8;`.
+
+**Fix** (`fix.css2_charset_quotes`, AutoSafe). Write `@charset "utf-8";`: the
+label in double quotes, as it was spelled.
+
+**Why it's safe.** CSS2 § 4.4 takes `@charset` with one string only. A reader
+finds the encoding from the bytes `@charset "` (CSS Syntax 3 § 3.2); without
+quotes it does not find one and falls back to the referring document's
+encoding. The fix is taken only when that fallback is UTF-8 and the bytes are
+UTF-8, so the reader decodes the same text before and after.
+
+**When it declines.** The file does not start with exactly `@charset `, the
+label, `;` (no BOM, no other spacing, no comment, not `@CHARSET`: the bytes a
+reader looks for are lowercase); the label is not `utf-8`
+in any case; the bytes are not UTF-8; or any content document in the book is
+UTF-16 (a UTF-16 referrer would make the fallback UTF-16). Style sheets only:
+`@charset` in a `<style>` means nothing to any reader.
+
+---
+
+## CSS-008 — an unused namespace prefix (EPUB 2)
+
+> **Written spec-first on 2026-12-10**, before the code. Baris, 2026-12-10:
+> "let's do it; the user decides, not automatic" — the first CSS deletion
+> since the hold on CSS deletions, and ConfirmNeeded for that reason.
+
+**Finding.** `CSS-008` / `css.css2.namespace`, **error**, EPUB 2 only, `params`
+= `[prefix, "used" | "unused"]`. calibre writes `@namespace h
+"http://www.w3.org/1999/xhtml";` into the style sheets it builds. On the shelf
+(2026-12-10) 71 books carry it, every one `unused`.
+
+**Fix** (`fix.css2_unused_namespace`, ConfirmNeeded). Delete the `@namespace`
+rule for that prefix, with the whitespace after it up to and including the
+line break. One proposal per file.
+
+**Why it's safe.** A namespace prefix does something only where a selector
+(or an `attr()`) names it as `prefix|` (CSS Namespaces 3 § 3); declared and
+never named, it changes nothing any selector matches. A default namespace (no prefix) changes
+every type selector and is never taken.
+
+**Why it needs a yes.** It deletes CSS. The book's owner may want the rule
+kept for a later edit.
+
+**When it declines.** The text holds `prefix|` (any case) anywhere outside the
+rule itself, a value included, which is stricter than epubveri's `used` (that
+reads selectors only), so a prefix it calls used is always declined; a default
+namespace has no prefix and is never taken; the file does not decode
+losslessly or the `<style>` is not spelled as written. A changed count at
+apply leaves the file.
+
+**Tests (all five fixers of 2026-12-10).** Each guard is mutated; every
+mutation fails a test. Guards that no test could reach were deleted: a
+property list for `grey`, a second check that styloria clears what was
+edited, the finding's `used`/`unused` word and the departure kind (each
+implied by a check that stays).
+
+**Measured after building (2026-12-10, epubveri 0.58.0, all four).** 1,635
+books (shelf with epublift's backup copies, and epub-test-books at
+`137d068c`), every fix approved, against `c016816`. 120 books change; no other
+proposal changes; 198 proposals, all applied, none reverted; 198 findings go
+(110 `css.css2.namespace`, 82 `css.css2.value`, 4 `css.css2.at_rule_prelude`,
+2 `css.css2.selector`) and no other count moves. 25 books end valid: 20 shelf
+books outside the backup copies, 4 backup copies, and epub-test-books'
+`css-at-namespace`. By fixer, in books (shelf / backup copies / sets):
+`fix.css2_unused_namespace` 71 / 38 / 1, `fix.css2_keyword` 3 / 1 / 0 (82
+files: one book has `overflow: unset` in a `<style>` of each of its 40
+documents), `fix.css2_charset_quotes` 2 / 2 / 0, `fix.css2_pseudo_element`
+2 / 0 / 0. Applied alone, each changed file differs from its original only by
+the edit its fixer names. No reader opened them.

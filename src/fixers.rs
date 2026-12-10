@@ -141,6 +141,10 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(font_face_missing_target(report, ws));
     fixes.extend(css_unterminated(report, ws));
     fixes.extend(border_current_color(report, ws));
+    fixes.extend(css2_keyword(report, ws));
+    fixes.extend(css2_pseudo_element(report, ws));
+    fixes.extend(css2_charset_quotes(report, ws));
+    fixes.extend(css2_unused_namespace(report, ws));
     fixes.extend(css_missing_image(report, ws));
     fixes.extend(css_direction_ltr(report, ws));
     fixes.extend(navdoc_empty_navs(report, ws));
@@ -192,6 +196,9 @@ pub fn handled_rules() -> &'static [&'static str] {
     &[
         "content.malformed_xml",
         "css.charset.not_utf8_or_utf16",
+        "css.css2.at_rule_prelude",
+        "css.css2.namespace",
+        "css.css2.selector",
         "css.css2.value",
         "css.encoding.utf32",
         "css.font_face.missing_target",
@@ -10152,59 +10159,93 @@ fn direction_drops_in(css: &str, items: &[styloria::BlockItem<'_>], out: &mut Ve
     }
 }
 
-/// [`border_current_color`]'s rule: a value outside CSS2 in an EPUB 2 style sheet.
+/// The rules of the EPUB 2 CSS2 fixers: findings epubveri gives one per fact
+/// per file, so a finding stands for every copy of that fact in the file.
 const CSS2_VALUE_RULE: &str = "css.css2.value";
+const CSS2_SELECTOR_RULE: &str = "css.css2.selector";
+const CSS2_PRELUDE_RULE: &str = "css.css2.at_rule_prelude";
+const CSS2_NAMESPACE_RULE: &str = "css.css2.namespace";
 
-/// The shorthands whose colour, left out, is the text colour in CSS2 as in CSS3.
-/// `outline` is not one: CSS2's initial `outline-color` is `invert`.
-const BORDER_SHORTHANDS: [&str; 5] = [
-    "border",
-    "border-top",
-    "border-right",
-    "border-bottom",
-    "border-left",
-];
+/// The CSS text ranges of `file`: the whole text of a style sheet, or each
+/// `<style>` of a markup document spelled as written ([`inline_style_ranges`]).
+fn css_ranges(file: &str, text: &str) -> Vec<Range<usize>> {
+    if is_markup_entry(file) {
+        inline_style_ranges(text)
+    } else {
+        std::iter::once(0..text.len()).collect()
+    }
+}
 
-/// `CSS-008` / `css.css2.value` on a border shorthand that writes
-/// `currentColor`, which CSS2 does not have. Deleting the keyword leaves the
-/// colour at its initial value, which is the text colour in CSS2 (§ 8.5.2) and
-/// in CSS Backgrounds 3, so the declaration means the same thing
-/// (`docs/FIXERS.md`). Only the declarations whose property and value a
-/// finding names; picked at apply by their ordinal among the file's
-/// [`taken_current_colors`].
-fn border_current_color(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
-    // epubveri gives one finding per fact per file: a finding stands for
-    // every declaration of that property and value in the file.
-    let mut by_file: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+/// `edits` made relative to `at` instead of the CSS text that starts there.
+fn shifted(at: usize, edits: Vec<MetaEdit>) -> Vec<MetaEdit> {
+    edits
+        .into_iter()
+        .map(|e| MetaEdit {
+            range: e.range.start + at..e.range.end + at,
+            replacement: e.replacement,
+        })
+        .collect()
+}
+
+/// The findings of `rule`, by file, each as its `params`.
+fn css2_facts<'r>(report: &'r Report, rule: &str) -> BTreeMap<&'r str, Vec<&'r [String]>> {
+    let mut by_file: BTreeMap<&str, Vec<&[String]>> = BTreeMap::new();
     for m in &report.messages {
-        if m.rule != Some(CSS2_VALUE_RULE) {
+        if m.rule != Some(rule) {
             continue;
         }
-        let (Some(file), [property, value, ..]) = (m.location.as_deref(), m.params.as_slice())
-        else {
-            continue;
-        };
-        by_file
-            .entry(file)
-            .or_default()
-            .push((property.as_str(), value.as_str()));
+        if let Some(file) = m.location.as_deref() {
+            by_file.entry(file).or_default().push(m.params.as_slice());
+        }
     }
+    by_file
+}
 
+/// One CSS2 declaration rewrite ([`declaration_rewrite_fixes`]).
+struct DeclarationRewrite {
+    fix_id: &'static str,
+    title: fn(usize, &str) -> String,
+    rationale: &'static str,
+    /// The edits that make the declaration CSS2, in the CSS text, or `None`.
+    rewrite: fn(&str, &styloria::Spanned<styloria::Declaration<'_>>) -> Option<Vec<MetaEdit>>,
+}
+
+/// A declaration [`DeclarationRewrite::rewrite`] takes: its name and value as
+/// written (without `!important`), its span and its edits, in the file's text.
+struct TakenDeclaration {
+    name: String,
+    value: String,
+    decl: Range<usize>,
+    edits: Vec<MetaEdit>,
+}
+
+/// `css.css2.value` repaired by rewriting the declarations whose property and
+/// value a finding names; picked at apply by their ordinal among the file's
+/// [`taken_declarations`]. AutoSafe: each rewrite means what the declaration
+/// meant (`docs/FIXERS.md`).
+fn declaration_rewrite_fixes(
+    report: &Report,
+    ws: &Workspace,
+    how: &DeclarationRewrite,
+) -> Vec<ProposedFix> {
     let mut fixes = Vec::new();
-    for (file, facts) in by_file {
+    for (file, facts) in css2_facts(report, CSS2_VALUE_RULE) {
         if !ws.text_round_trips(file) {
             continue;
         }
         let Some(text) = ws.get_text(file) else {
             continue;
         };
-        let taken = taken_current_colors(file, &text);
+        let taken = taken_declarations(file, &text, how.rewrite);
         let picks: Vec<usize> = taken
             .iter()
             .enumerate()
             .filter(|(_, t)| {
-                facts.iter().any(|&(property, value)| {
-                    t.name.eq_ignore_ascii_case(property) && t.value == value
+                facts.iter().any(|f| match f {
+                    [property, value, ..] => {
+                        t.name.eq_ignore_ascii_case(property) && t.value == *value
+                    }
+                    _ => false,
                 })
             })
             .map(|(i, _)| i)
@@ -10214,36 +10255,33 @@ fn border_current_color(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
         };
         let n = picks.len();
         let total = taken.len();
-        let TakenColor { decl, edit, .. } = &taken[first];
+        let TakenDeclaration { decl, edits, .. } = &taken[first];
+        let before = &text[decl.clone()];
+        let after = apply_edits(
+            before,
+            edits
+                .iter()
+                .map(|e| MetaEdit {
+                    range: e.range.start - decl.start..e.range.end - decl.start,
+                    replacement: e.replacement.clone(),
+                })
+                .collect(),
+        );
         let example = format!(
             "{} → {}",
-            text[decl.clone()].trim_end_matches(';').trim_end(),
-            apply_edits(
-                &text[decl.clone()],
-                vec![MetaEdit {
-                    range: edit.range.start - decl.start..edit.range.end - decl.start,
-                    replacement: String::new(),
-                }],
-            )
-            .trim_end_matches(';')
-            .trim_end()
+            before.trim_end_matches(';').trim_end(),
+            after.trim_end_matches(';').trim_end()
         );
+        let rewrite = how.rewrite;
         let file_for_apply = file.to_string();
         fixes.push(ProposedFix {
-            fix_id: "fix.border_current_color",
+            fix_id: how.fix_id,
             addresses_id: "CSS-008".to_string(),
             addresses_rule: Some(CSS2_VALUE_RULE),
             addresses_severity: addressed_severity(report, "CSS-008", Some(CSS2_VALUE_RULE)),
             tier: Tier::AutoSafe,
-            title: format!(
-                "Delete `currentColor` from {n} border declaration{} in {file}",
-                if n == 1 { "" } else { "s" }
-            ),
-            rationale: "An EPUB 2 style sheet is CSS2, which has no `currentColor`. A border \
-                 shorthand that leaves its colour out sets it to the initial value, which is \
-                 the text colour in CSS2 and in CSS3 alike, so the declaration means the same \
-                 without the keyword and a reader sees nothing new."
-                .to_string(),
+            title: (how.title)(n, file),
+            rationale: how.rationale.to_string(),
             preview: vec![Change {
                 path: file.to_string(),
                 note: if n == 1 {
@@ -10256,11 +10294,14 @@ fn border_current_color(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
                 let Some(text) = ws.get_text(&file_for_apply) else {
                     return;
                 };
-                let taken = taken_current_colors(&file_for_apply, &text);
+                let taken = taken_declarations(&file_for_apply, &text, rewrite);
                 if taken.len() != total {
                     return;
                 }
-                let edits = picks.iter().map(|&i| taken[i].edit.clone()).collect();
+                let edits = picks
+                    .iter()
+                    .flat_map(|&i| taken[i].edits.iter().cloned())
+                    .collect();
                 ws.set_text(&file_for_apply, apply_edits(&text, edits));
             }),
         });
@@ -10268,38 +10309,23 @@ fn border_current_color(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     fixes
 }
 
-/// A border shorthand whose `currentColor` can go: its name and value as
-/// written (without `!important`), its span and the deletion, both in the
-/// file's text.
-struct TakenColor {
-    name: String,
-    value: String,
-    decl: Range<usize>,
-    edit: MetaEdit,
-}
-
-/// Every [`TakenColor`] in `file`, in file order. In a markup document, only
-/// the `<style>`s spelled as written ([`inline_style_ranges`]).
-fn taken_current_colors(file: &str, text: &str) -> Vec<TakenColor> {
-    let ranges = if is_markup_entry(file) {
-        inline_style_ranges(text)
-    } else {
-        std::iter::once(0..text.len()).collect()
-    };
+/// Every declaration in `file` that `rewrite` takes, in file order.
+fn taken_declarations(
+    file: &str,
+    text: &str,
+    rewrite: fn(&str, &styloria::Spanned<styloria::Declaration<'_>>) -> Option<Vec<MetaEdit>>,
+) -> Vec<TakenDeclaration> {
     let mut out = Vec::new();
-    for at in ranges {
+    for at in css_ranges(file, text) {
         let css = &text[at.clone()];
         let (sheet, _) = styloria::parse_stylesheet(css);
         let mut found = Vec::new();
         for r in &sheet.rules {
-            current_colors_in_rule(css, &r.node, &mut found);
+            declarations_in_rule(css, &r.node, rewrite, &mut found);
         }
-        out.extend(found.into_iter().map(|t| TakenColor {
+        out.extend(found.into_iter().map(|t| TakenDeclaration {
             decl: t.decl.start + at.start..t.decl.end + at.start,
-            edit: MetaEdit {
-                range: t.edit.range.start + at.start..t.edit.range.end + at.start,
-                replacement: t.edit.replacement,
-            },
+            edits: shifted(at.start, t.edits),
             ..t
         }));
     }
@@ -10307,20 +10333,25 @@ fn taken_current_colors(file: &str, text: &str) -> Vec<TakenColor> {
 }
 
 /// The declarations of a style rule, and of the rules nested in an at-rule:
-/// the deletion means the same wherever the declaration stands.
-fn current_colors_in_rule(css: &str, rule: &styloria::Rule<'_>, out: &mut Vec<TakenColor>) {
+/// a rewrite means the same wherever the declaration stands.
+fn declarations_in_rule(
+    css: &str,
+    rule: &styloria::Rule<'_>,
+    rewrite: fn(&str, &styloria::Spanned<styloria::Declaration<'_>>) -> Option<Vec<MetaEdit>>,
+    out: &mut Vec<TakenDeclaration>,
+) {
     match rule {
         styloria::Rule::Qualified(q) => {
             for item in &q.block.node {
                 if let styloria::BlockItem::Declaration(d) = item
-                    && let Some(edit) = current_color_deletion(css, d)
+                    && let Some(edits) = rewrite(css, d)
                     && let (Some(first), Some(last)) = (d.node.value.first(), d.node.value.last())
                 {
-                    out.push(TakenColor {
+                    out.push(TakenDeclaration {
                         name: d.node.name.to_string(),
                         value: css[first.span.start..last.span.end].to_string(),
                         decl: d.span.start..d.span.end,
-                        edit,
+                        edits,
                     });
                 }
             }
@@ -10328,12 +10359,66 @@ fn current_colors_in_rule(css: &str, rule: &styloria::Rule<'_>, out: &mut Vec<Ta
         styloria::Rule::At(a) => {
             for item in a.block.iter().flat_map(|b| &b.node) {
                 if let styloria::BlockItem::Rule(r) = item {
-                    current_colors_in_rule(css, &r.node, out);
+                    declarations_in_rule(css, &r.node, rewrite, out);
                 }
             }
         }
     }
 }
+
+/// `d` with `edits` made, read again: whether styloria's CSS2 check (what
+/// epubveri reads) finds nothing outside CSS2 in it.
+fn rewritten_is_css2(
+    css: &str,
+    d: &styloria::Spanned<styloria::Declaration<'_>>,
+    edits: &[MetaEdit],
+) -> bool {
+    let local = edits
+        .iter()
+        .map(|e| MetaEdit {
+            range: e.range.start - d.span.start..e.range.end - d.span.start,
+            replacement: e.replacement.clone(),
+        })
+        .collect();
+    let rewritten = apply_edits(&css[d.span.start..d.span.end], local);
+    let (items, _) = styloria::parse_block_contents(&rewritten);
+    matches!(items.as_slice(), [styloria::BlockItem::Declaration(after)]
+        if styloria::css2_declaration_departures(after).is_empty())
+}
+
+/// The value of `d` as written, when it holds no comment.
+fn plain_value<'c>(css: &'c str, d: &styloria::Declaration<'_>) -> Option<&'c str> {
+    let raw = css.get(d.value.first()?.span.start..d.value.last()?.span.end)?;
+    (!raw.contains("/*")).then_some(raw)
+}
+
+/// The shorthands whose colour, left out, is the text colour in CSS2 as in CSS3.
+/// `outline` is not one: CSS2's initial `outline-color` is `invert`.
+const BORDER_SHORTHANDS: [&str; 5] = [
+    "border",
+    "border-top",
+    "border-right",
+    "border-bottom",
+    "border-left",
+];
+
+/// `fix.border_current_color`: `currentColor` deleted from a border shorthand.
+/// The colour left out is the text colour in CSS2 (§ 8.5.2) and in CSS
+/// Backgrounds 3 alike.
+const BORDER_CURRENT_COLOR: DeclarationRewrite = DeclarationRewrite {
+    fix_id: "fix.border_current_color",
+    title: |n, file| {
+        format!(
+            "Delete `currentColor` from {n} border declaration{} in {file}",
+            if n == 1 { "" } else { "s" }
+        )
+    },
+    rationale: "An EPUB 2 style sheet is CSS2, which has no `currentColor`. A border \
+         shorthand that leaves its colour out sets it to the initial value, which is \
+         the text colour in CSS2 and in CSS3 alike, so the declaration means the same \
+         without the keyword and a reader sees nothing new.",
+    rewrite: current_color_deletion,
+};
 
 /// The deletion of `currentColor` from `d`, with the whitespace after it (or
 /// before it, when it comes last), where `d` is a border shorthand holding
@@ -10342,18 +10427,15 @@ fn current_colors_in_rule(css: &str, rule: &styloria::Rule<'_>, out: &mut Vec<Ta
 fn current_color_deletion(
     css: &str,
     d: &styloria::Spanned<styloria::Declaration<'_>>,
-) -> Option<MetaEdit> {
+) -> Option<Vec<MetaEdit>> {
     if !BORDER_SHORTHANDS
         .iter()
         .any(|p| d.node.name.eq_ignore_ascii_case(p))
     {
         return None;
     }
+    plain_value(css, &d.node)?;
     let v = &d.node.value;
-    let raw = css.get(v.first()?.span.start..v.last()?.span.end)?;
-    if raw.contains("/*") {
-        return None;
-    }
     let is_space = |c: &styloria::Spanned<styloria::ComponentValue<'_>>| {
         matches!(
             c.node,
@@ -10370,18 +10452,336 @@ fn current_color_deletion(
         Some(next) => keyword.span.start..next.span.start,
         None => v[..i].iter().rfind(|c| !is_space(c))?.span.end..keyword.span.end,
     };
-    let mut rewritten = css[d.span.start..range.start].to_string();
-    rewritten.push_str(&css[range.end..d.span.end]);
-    let (items, _) = styloria::parse_block_contents(&rewritten);
-    let [styloria::BlockItem::Declaration(after)] = items.as_slice() else {
-        return None;
-    };
-    styloria::css2_declaration_departures(after)
-        .is_empty()
-        .then(|| MetaEdit {
-            range,
-            replacement: String::new(),
+    let edits = vec![MetaEdit {
+        range,
+        replacement: String::new(),
+    }];
+    rewritten_is_css2(css, d, &edits).then_some(edits)
+}
+
+/// `fix.css2_keyword`: CSS2's word for the same value.
+const CSS2_KEYWORD: DeclarationRewrite = DeclarationRewrite {
+    fix_id: "fix.css2_keyword",
+    title: |n, file| {
+        format!(
+            "Write CSS2's keyword in {n} declaration{} in {file}",
+            if n == 1 { "" } else { "s" }
+        )
+    },
+    rationale: "An EPUB 2 style sheet is CSS2. `grey` is CSS3's other spelling of CSS2's \
+         `gray`, the same colour; `overflow: unset` is `overflow: visible`, the \
+         property's initial value, since overflow is not inherited. The rewrite is the \
+         same value in CSS2's words, and a reader sees nothing new.",
+    rewrite: keyword_rewrite,
+};
+
+/// `grey` → `gray`, or `overflow: unset` → `overflow: visible`, where the
+/// declaration is CSS2 after the rewrite. Where `grey` is not a colour (a font
+/// family) it is valid CSS2 already and the finding is about something else,
+/// which the rewrite leaves, so the check declines it. Only the identifier's
+/// own span is replaced, so a comment beside it stays.
+fn keyword_rewrite(
+    css: &str,
+    d: &styloria::Spanned<styloria::Declaration<'_>>,
+) -> Option<Vec<MetaEdit>> {
+    let name = d.node.name.to_ascii_lowercase();
+    let mut edits = Vec::new();
+    for c in &d.node.value {
+        let styloria::ComponentValue::Token(styloria::Token::Ident(w)) = &c.node else {
+            continue;
+        };
+        let to = if w.eq_ignore_ascii_case("grey") {
+            "gray"
+        } else if w.eq_ignore_ascii_case("unset") && name == "overflow" {
+            "visible"
+        } else {
+            continue;
+        };
+        edits.push(MetaEdit {
+            range: c.span.start..c.span.end,
+            replacement: to.to_string(),
+        });
+    }
+    // No edit leaves the declaration as reported, which is not CSS2.
+    rewritten_is_css2(css, d, &edits).then_some(edits)
+}
+
+/// One CSS2 repair located through styloria's `css2_departures`
+/// ([`departure_fixes`]).
+struct DepartureRepair {
+    fix_id: &'static str,
+    rule: &'static str,
+    tier: Tier,
+    title: fn(usize, &str) -> String,
+    rationale: &'static str,
+    /// The fact a finding's `params` name, when this repair takes it.
+    fact: fn(&[String]) -> Option<String>,
+    /// For a departure in the CSS text: the fact it is, and its edit.
+    candidate: fn(&str, &styloria::Css2Departure) -> Option<(String, MetaEdit)>,
+}
+
+/// The departures of `file` that `candidate` takes, in file order, with
+/// their edits in the file's text.
+fn departure_candidates(
+    file: &str,
+    text: &str,
+    candidate: fn(&str, &styloria::Css2Departure) -> Option<(String, MetaEdit)>,
+) -> Vec<(String, MetaEdit)> {
+    let mut out = Vec::new();
+    for at in css_ranges(file, text) {
+        let css = &text[at.clone()];
+        let (sheet, _) = styloria::parse_stylesheet(css);
+        for d in styloria::css2_departures(&sheet) {
+            if let Some((fact, edit)) = candidate(css, &d) {
+                out.push((fact, shifted(at.start, vec![edit]).remove(0)));
+            }
+        }
+    }
+    out
+}
+
+/// A CSS2 finding repaired at each departure whose fact a finding names;
+/// picked at apply by ordinal among the file's [`departure_candidates`].
+fn departure_fixes(report: &Report, ws: &Workspace, how: &DepartureRepair) -> Vec<ProposedFix> {
+    let mut fixes = Vec::new();
+    for (file, findings) in css2_facts(report, how.rule) {
+        if !ws.text_round_trips(file) {
+            continue;
+        }
+        let Some(text) = ws.get_text(file) else {
+            continue;
+        };
+        let facts: Vec<String> = findings.iter().filter_map(|p| (how.fact)(p)).collect();
+        let found = departure_candidates(file, &text, how.candidate);
+        let picks: Vec<usize> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, (fact, _))| facts.contains(fact))
+            .map(|(i, _)| i)
+            .collect();
+        let n = picks.len();
+        if n == 0 {
+            continue;
+        }
+        let total = found.len();
+        let first = &found[picks[0]].1;
+        let note = format!(
+            "{} → {}",
+            text[first.range.clone()].trim_end(),
+            if first.replacement.is_empty() {
+                "(deleted)"
+            } else {
+                first.replacement.as_str()
+            }
+        );
+        let candidate = how.candidate;
+        let file_for_apply = file.to_string();
+        fixes.push(ProposedFix {
+            fix_id: how.fix_id,
+            addresses_id: "CSS-008".to_string(),
+            addresses_rule: Some(how.rule),
+            addresses_severity: addressed_severity(report, "CSS-008", Some(how.rule)),
+            tier: how.tier,
+            title: (how.title)(n, file),
+            rationale: how.rationale.to_string(),
+            preview: vec![Change {
+                path: file.to_string(),
+                note: if n == 1 {
+                    note
+                } else {
+                    format!("{note}, and {} more like it", n - 1)
+                },
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                let Some(text) = ws.get_text(&file_for_apply) else {
+                    return;
+                };
+                let found = departure_candidates(&file_for_apply, &text, candidate);
+                if found.len() != total {
+                    return;
+                }
+                let edits = picks.iter().map(|&i| found[i].1.clone()).collect();
+                ws.set_text(&file_for_apply, apply_edits(&text, edits));
+            }),
+        });
+    }
+    fixes
+}
+
+/// The pseudo-elements CSS2 has, which Selectors 3 § 7 still takes with one
+/// colon.
+const CSS2_PSEUDO_ELEMENTS: [&str; 4] = ["::before", "::after", "::first-line", "::first-letter"];
+
+/// `fix.css2_pseudo_element`: `::after` written `:after`.
+const CSS2_PSEUDO_ELEMENT: DepartureRepair = DepartureRepair {
+    fix_id: "fix.css2_pseudo_element",
+    rule: CSS2_SELECTOR_RULE,
+    tier: Tier::AutoSafe,
+    title: |n, file| {
+        format!(
+            "Write {n} pseudo-element{} with one colon in {file}",
+            if n == 1 { "" } else { "s" }
+        )
+    },
+    rationale: "An EPUB 2 style sheet is CSS2, which writes `:before`, `:after`,          `:first-line` and `:first-letter` with one colon. Selectors 3 requires every          reader to take the one-colon form as the same pseudo-element, so a reader sees          nothing new.",
+    fact: |params| params.first().map(|piece| piece.to_ascii_lowercase()),
+    candidate: |css, d| {
+        let written = css.get(d.span.start..d.span.end)?;
+        let piece = written.to_ascii_lowercase();
+        CSS2_PSEUDO_ELEMENTS.contains(&piece.as_str()).then(|| {
+            (
+                piece,
+                MetaEdit {
+                    range: d.span.start..d.span.end,
+                    replacement: written[1..].to_string(),
+                },
+            )
         })
+    },
+};
+
+/// `fix.css2_unused_namespace`: an `@namespace` rule whose prefix nothing
+/// uses, deleted with the rest of its line. ConfirmNeeded (Baris, 2026-12-10:
+/// the user decides).
+const CSS2_UNUSED_NAMESPACE: DepartureRepair = DepartureRepair {
+    fix_id: "fix.css2_unused_namespace",
+    rule: CSS2_NAMESPACE_RULE,
+    tier: Tier::ConfirmNeeded,
+    title: |n, file| {
+        format!(
+            "Delete {n} unused `@namespace` rule{} in {file}",
+            if n == 1 { "" } else { "s" }
+        )
+    },
+    rationale: "An EPUB 2 style sheet is CSS2, which has no `@namespace`. This rule          declares a prefix that no selector in the style sheet uses, so it changes          nothing any selector matches, and deleting it changes nothing a reader sees.          It is CSS you may want to keep for a later edit, so it asks first.",
+    // Whether the prefix is used is this fixer's own reading, below, which
+    // also reads values: a finding saying `used` names a prefix it declines.
+    fact: |params| params.first().cloned(),
+    candidate: |css, d| {
+        let styloria::Css2DepartureKind::Namespace {
+            prefix: Some(prefix),
+            ..
+        } = &d.kind
+        else {
+            return None;
+        };
+        let range = with_line_end(css, d.span.start..d.span.end);
+        let named = format!("{}|", prefix.to_ascii_lowercase());
+        let outside = format!("{}{}", &css[..range.start], &css[range.end..]);
+        (!outside.to_ascii_lowercase().contains(&named)).then(|| {
+            (
+                prefix.clone(),
+                MetaEdit {
+                    range,
+                    replacement: String::new(),
+                },
+            )
+        })
+    },
+};
+
+/// `range` with a `;` right after it, then the spaces and tabs after that and
+/// one line break.
+fn with_line_end(css: &str, range: Range<usize>) -> Range<usize> {
+    let mut end = range.end;
+    if !css[range.clone()].ends_with(';') && css[end..].starts_with(';') {
+        end += 1;
+    }
+    end += css[end..].len() - css[end..].trim_start_matches([' ', '\t']).len();
+    if css[end..].starts_with("\r\n") {
+        end += 2;
+    } else if css[end..].starts_with('\n') {
+        end += 1;
+    }
+    range.start..end
+}
+
+/// `CSS-008` / `css.css2.at_rule_prelude` on `@charset utf-8;`: the label
+/// quoted. Taken only where the reader's fallback without quotes is UTF-8 too
+/// (`docs/FIXERS.md`).
+fn css2_charset_quotes(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let utf16 = ws.names().any(|name| {
+        is_markup_entry(name)
+            && ws
+                .raw(name)
+                .is_some_and(|b| b.starts_with(&[0xFE, 0xFF]) || b.starts_with(&[0xFF, 0xFE]))
+    });
+    if utf16 {
+        return Vec::new();
+    }
+    let mut fixes = Vec::new();
+    // A file that starts `@charset utf-8;` always draws the `charset` finding;
+    // a `<style>` never starts so.
+    for file in css2_facts(report, CSS2_PRELUDE_RULE).into_keys() {
+        let Some(range) = ws.raw(file).and_then(unquoted_utf8_label) else {
+            continue;
+        };
+        let label = String::from_utf8_lossy(&ws.raw(file).unwrap_or_default()[range]).into_owned();
+        let file_for_apply = file.to_string();
+        fixes.push(ProposedFix {
+            fix_id: "fix.css2_charset_quotes",
+            addresses_id: "CSS-008".to_string(),
+            addresses_rule: Some(CSS2_PRELUDE_RULE),
+            addresses_severity: addressed_severity(report, "CSS-008", Some(CSS2_PRELUDE_RULE)),
+            tier: Tier::AutoSafe,
+            title: format!("Quote the @charset label in {file}"),
+            rationale: "CSS2 writes the label of @charset in quotes. Without them a reader \
+                 does not take it as the encoding and falls back to the document's, which is \
+                 UTF-8 in this book, as these bytes are; quoted, it reads UTF-8 too, so the \
+                 text it decodes is the same."
+                .to_string(),
+            preview: vec![Change {
+                path: file.to_string(),
+                note: format!("@charset {label}; → @charset \"{label}\";"),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                let Some(bytes) = ws.raw(&file_for_apply) else {
+                    return;
+                };
+                let Some(range) = unquoted_utf8_label(bytes) else {
+                    return;
+                };
+                let mut out = bytes.to_vec();
+                out.insert(range.end, b'"');
+                out.insert(range.start, b'"');
+                ws.set_bytes(&file_for_apply, out);
+            }),
+        });
+    }
+    fixes
+}
+
+/// The label in a style sheet that starts with exactly `@charset `, a
+/// `utf-8` label in any case, `;`, and whose bytes are UTF-8.
+fn unquoted_utf8_label(bytes: &[u8]) -> Option<Range<usize>> {
+    std::str::from_utf8(bytes).ok()?;
+    let rest = bytes.strip_prefix(b"@charset ")?;
+    let label = rest.get(..5)?;
+    (label.eq_ignore_ascii_case(b"utf-8") && rest.get(5) == Some(&b';')).then_some(9..14)
+}
+
+/// `CSS-008` / `css.css2.value` on a border shorthand that writes
+/// `currentColor` ([`BORDER_CURRENT_COLOR`]).
+fn border_current_color(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    declaration_rewrite_fixes(report, ws, &BORDER_CURRENT_COLOR)
+}
+
+/// `CSS-008` / `css.css2.value` on `grey` or `overflow: unset`
+/// ([`CSS2_KEYWORD`]).
+fn css2_keyword(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    declaration_rewrite_fixes(report, ws, &CSS2_KEYWORD)
+}
+
+/// `CSS-008` / `css.css2.selector` on `::after` and its kin
+/// ([`CSS2_PSEUDO_ELEMENT`]).
+fn css2_pseudo_element(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    departure_fixes(report, ws, &CSS2_PSEUDO_ELEMENT)
+}
+
+/// `CSS-008` / `css.css2.namespace` on an unused prefix
+/// ([`CSS2_UNUSED_NAMESPACE`]).
+fn css2_unused_namespace(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    departure_fixes(report, ws, &CSS2_UNUSED_NAMESPACE)
 }
 
 /// `CSS-008` / `css.stylesheet.unterminated`: a `{` the stylesheet never
@@ -16120,6 +16520,245 @@ mod tests {
         ws.set_text("s.css", changed.to_string());
         fixes.remove(0).apply(&mut ws);
         assert_eq!(ws.get_text("s.css").unwrap(), changed);
+    }
+
+    // ---- fix.css2_keyword / css2_pseudo_element / css2_charset_quotes /
+    // ---- css2_unused_namespace --------------------------------------------
+
+    /// An EPUB 2 book whose style sheet is `css`.
+    fn css2_book(css: &[u8]) -> Workspace {
+        br_book(css, "", "<body><p>one</p></body>", &[])
+    }
+
+    /// Applies `fixes` and checks the sheet reads `expected` and the book's
+    /// findings are those of a book written that way.
+    fn css2_applied(mut ws: Workspace, fixes: Vec<ProposedFix>, expected: &str) {
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        assert_eq!(ws.get_text("s.css").unwrap(), expected);
+        assert_eq!(
+            finding_keys(&ws),
+            finding_keys(&css2_book(expected.as_bytes()))
+        );
+    }
+
+    /// Whether `ws` draws a finding of `rule` (so a declined case is one the
+    /// fixer was asked about).
+    fn draws(ws: &Workspace, rule: &str) -> bool {
+        ws.detect()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.rule == Some(rule))
+    }
+
+    #[test]
+    fn grey_and_overflow_unset_take_css2_words() {
+        let ws = css2_book(
+            b"p { color: grey; border: 1px solid GREY }\nq { overflow: unset !important }\nr { color: grey }",
+        );
+        let fixes = css2_keyword(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].fix_id, "fix.css2_keyword");
+        assert_eq!(fixes[0].tier, Tier::AutoSafe);
+        assert_eq!(
+            fixes[0].preview[0].note,
+            "color: grey → color: gray, and 3 more like it"
+        );
+        css2_applied(
+            ws,
+            fixes,
+            "p { color: gray; border: 1px solid gray }\nq { overflow: visible !important }\nr { color: gray }",
+        );
+    }
+
+    #[test]
+    fn a_keyword_is_left_where_the_rewrite_is_not_the_same_value() {
+        for css in [
+            "p { color: darkgrey }",
+            "p { width: unset }",
+            "p { visibility: unset }",
+            "p { overflow: unset; color: grey/**/ }",
+            "p { border: grey solid 1rem }",
+            "p { color: grey } q { font-family: grey }",
+        ] {
+            let ws = css2_book(css.as_bytes());
+            assert!(draws(&ws, CSS2_VALUE_RULE), "{css}");
+            let fixes = css2_keyword(&ws.detect().unwrap(), &ws);
+            let rewritten = fixes.len();
+            let mut ws = ws;
+            for f in fixes {
+                f.apply(&mut ws);
+            }
+            let text = ws.get_text("s.css").unwrap();
+            match css {
+                "p { overflow: unset; color: grey/**/ }" => {
+                    assert_eq!(text, "p { overflow: visible; color: gray/**/ }")
+                }
+                "p { color: grey } q { font-family: grey }" => {
+                    assert_eq!(text, "p { color: gray } q { font-family: grey }")
+                }
+                _ => assert_eq!(rewritten, 0, "{css}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_two_colon_css2_pseudo_element_takes_one() {
+        let ws = css2_book(
+            b"p::after { content: 'x' }\nh1::FIRST-LETTER { color: red }\n@media print { q::after { content: 'y' } }\np::selection { color: red }",
+        );
+        let fixes = css2_pseudo_element(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].tier, Tier::AutoSafe);
+        assert_eq!(
+            fixes[0].preview[0].note,
+            "::after → :after, and 2 more like it"
+        );
+        css2_applied(
+            ws,
+            fixes,
+            "p:after { content: 'x' }\nh1:FIRST-LETTER { color: red }\n@media print { q:after { content: 'y' } }\np::selection { color: red }",
+        );
+    }
+
+    #[test]
+    fn a_pseudo_element_in_a_style_element_takes_one_colon() {
+        let mut ws = br_book(
+            b"p { margin: 0 }",
+            "<!-- it's --><style type=\"text/css\">p::before { content: 'x' }</style>",
+            "<body><p>one</p></body>",
+            &[],
+        );
+        let mut fixes = css2_pseudo_element(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        fixes.remove(0).apply(&mut ws);
+        assert!(
+            ws.get_text("c.xhtml")
+                .unwrap()
+                .contains("<style type=\"text/css\">p:before { content: 'x' }</style>")
+        );
+        assert!(!draws(&ws, CSS2_SELECTOR_RULE));
+    }
+
+    #[test]
+    fn a_sheet_changed_since_the_pseudo_element_plan_is_left() {
+        let ws = css2_book(b"p::after { content: 'x' }");
+        let fixes = css2_pseudo_element(&ws.detect().unwrap(), &ws);
+        let mut ws = ws;
+        let changed = "p::after { content: 'x' }\nq::after { content: 'y' }";
+        ws.set_text("s.css", changed.to_string());
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        assert_eq!(ws.get_text("s.css").unwrap(), changed);
+    }
+
+    /// Dispatched on the rule key, and on the piece the finding names; a
+    /// sheet that does not decode losslessly is left.
+    #[test]
+    fn a_pseudo_element_is_left_where_no_finding_names_it() {
+        let ws = css2_book(b"p::after { content: 'x' }");
+        let report = ws.detect().unwrap();
+        assert_eq!(css2_pseudo_element(&report, &ws).len(), 1);
+        let edited = |edit: fn(&mut epubveri::report::Message)| {
+            let mut report = report.clone();
+            report.messages.iter_mut().for_each(edit);
+            css2_pseudo_element(&report, &ws).len()
+        };
+        assert_eq!(edited(|m| m.rule = Some("css.other")), 0);
+        assert_eq!(
+            edited(|m| if m.rule == Some(CSS2_SELECTOR_RULE) {
+                m.params[0] = "::before".to_string();
+            }),
+            0
+        );
+        let ws = css2_book(b"/* caf\xe9 */ p::after { content: 'x' }");
+        assert!(css2_pseudo_element(&ws.detect().unwrap(), &ws).is_empty());
+    }
+
+    #[test]
+    fn a_sheet_changed_since_the_charset_plan_is_left() {
+        let ws = css2_book(b"@charset utf-8;\np { margin: 0 }");
+        let fixes = css2_charset_quotes(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        let mut ws = ws;
+        ws.set_text("s.css", "p { margin: 0 }".to_string());
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        assert_eq!(ws.get_text("s.css").unwrap(), "p { margin: 0 }");
+    }
+
+    #[test]
+    fn an_unquoted_utf8_charset_is_quoted() {
+        let ws = css2_book("@charset utf-8;\np { content: 'é' }".as_bytes());
+        let fixes = css2_charset_quotes(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].tier, Tier::AutoSafe);
+        assert_eq!(
+            fixes[0].preview[0].note,
+            "@charset utf-8; → @charset \"utf-8\";"
+        );
+        css2_applied(ws, fixes, "@charset \"utf-8\";\np { content: 'é' }");
+    }
+
+    #[test]
+    fn a_charset_is_left_unless_quoting_keeps_the_encoding() {
+        let utf16: &[u8] = b"\xff\xfe<\0h\0t\0m\0l\0/\0>\0";
+        for (css, extra) in [
+            (&b"@charset  utf-8;\np { margin: 0 }"[..], None),
+            (b"@charset utf8;\np { margin: 0 }", None),
+            (b"@CHARSET utf-8;\np { margin: 0 }", None),
+            ("@charset ascii;\np { content: 'é' }".as_bytes(), None),
+            (b"@charset UTF-8 ;\np { margin: 0 }", None),
+            (b"@charset utf-8;\np { content: 'caf\xe9' }", None),
+            (b"@charset utf-8;\np { margin: 0 }", Some(utf16)),
+        ] {
+            let extra: Vec<(&str, &[u8])> = extra.map(|b| ("u.xhtml", b)).into_iter().collect();
+            let ws = br_book(css, "", "<body><p>one</p></body>", &extra);
+            assert!(
+                draws(&ws, CSS2_PRELUDE_RULE),
+                "{}",
+                String::from_utf8_lossy(css)
+            );
+            assert!(
+                css2_charset_quotes(&ws.detect().unwrap(), &ws).is_empty(),
+                "{}",
+                String::from_utf8_lossy(css)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unused_namespace_prefix_is_deleted_on_a_yes() {
+        let ws = css2_book(b"@namespace h \"http://www.w3.org/1999/xhtml\";\r\np { margin: 0 }");
+        let fixes = css2_unused_namespace(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].fix_id, "fix.css2_unused_namespace");
+        assert_eq!(fixes[0].tier, Tier::ConfirmNeeded);
+        assert_eq!(
+            fixes[0].preview[0].note,
+            "@namespace h \"http://www.w3.org/1999/xhtml\"; → (deleted)"
+        );
+        css2_applied(ws, fixes, "p { margin: 0 }");
+    }
+
+    #[test]
+    fn a_namespace_prefix_is_left_where_anything_names_it() {
+        for css in [
+            "@namespace h \"http://www.w3.org/1999/xhtml\";\nh|p { margin: 0 }",
+            "@namespace h \"http://www.w3.org/1999/xhtml\";\np::after { content: attr(H|title) }",
+            "@namespace \"http://www.w3.org/1999/xhtml\";\np { margin: 0 }",
+        ] {
+            let ws = css2_book(css.as_bytes());
+            assert!(draws(&ws, CSS2_NAMESPACE_RULE), "{css}");
+            assert!(
+                css2_unused_namespace(&ws.detect().unwrap(), &ws).is_empty(),
+                "{css}"
+            );
+        }
     }
 
     // ---- fix.charset_label / fix.charset_transcode --------------------

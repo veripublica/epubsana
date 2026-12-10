@@ -19,6 +19,19 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
   takes the text colour, in CSS2 and CSS3 alike. So the rendering does not
   change. It declines `border-color: currentColor`, `outline`, and a value
   that would still not be CSS2 after the deletion.
+- Four more repairs for EPUB 2 style sheets that go beyond CSS2, each writing
+  the same thing in CSS2's terms:
+  - `fix.css2_pseudo_element` (AutoSafe) writes `::before`, `::after`,
+    `::first-line` and `::first-letter` with one colon. Every reader takes
+    the one-colon form as the same pseudo-element.
+  - `fix.css2_keyword` (AutoSafe) writes `grey` as `gray` (the same colour)
+    and `overflow: unset` as `overflow: visible` (its initial value).
+  - `fix.css2_charset_quotes` (AutoSafe) quotes `@charset utf-8;`, where the
+    file is UTF-8 and so is every document of the book.
+  - `fix.css2_unused_namespace` (ConfirmNeeded) deletes an `@namespace` rule
+    whose prefix nothing in the style sheet names, such as calibre's
+    `@namespace h`. It changes nothing a reader sees, but it deletes CSS, so
+    it asks first.
 
 ### Changed
 
