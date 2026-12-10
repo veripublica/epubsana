@@ -241,8 +241,8 @@ about books unlike those. A zero means only that this library holds no such case
 | 2026-12-10, with `fix.border_current_color` | 1,635 (shelf and epub-test-books at `137d068c`) | Every fix approved, against the same code without it. 31 shelf books change: `currentColor` goes from 32 style sheets' border shorthands, none reverted, 56 `css.css2.value` findings go and no other count moves, and 11 books end valid. Applied alone, each rewritten file differs from its original only by the deleted keyword and its whitespace. |
 | 2026-12-10, with four more CSS2 repairs | 1,635 (shelf and epub-test-books at `137d068c`) | Every fix approved, against the code before them. 120 books change, 198 fixes, none reverted: 110 unused `@namespace` rules deleted, 82 `grey` or `overflow: unset` rewritten, 4 `@charset` labels quoted, 2 pseudo-elements written with one colon. 198 findings go and no other count moves; 25 books end valid. Applied alone, each changed file differs from its original only by that edit. |
 
-Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.51.0,
-`cargo test --workspace` passes 665 tests. `examples/fuzz.rs` corrupts two defective
+Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.52.0,
+`cargo test --workspace` passes 683 tests. `examples/fuzz.rs` corrupts two defective
 seed books and runs each result through `repair()` with every fix approved, looking
 for panics.
 
