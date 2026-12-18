@@ -8,6 +8,33 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [0.53.0] - 2026-12-18
+
+### Changed
+
+- epubveri 0.59.0 is the floor (and roxmltree 0.21.3). Five malformed-XML
+  shapes that 0.58.0 called valid are now fatal: character references to a
+  surrogate or above U+10FFFF, and a processing instruction whose target is
+  `xml` in any case. No fix acts on them. On the shelf and on epub-test-books
+  v0.14.0, findings, plan and outcomes are otherwise unchanged.
+- Entries a fix rewrote or added are now compressed at deflate level 9, the
+  level epublift packs books at, instead of 6. Entries no fix touched are still
+  copied as they are.
+- `scripts/preflight.sh` now runs `repair`, every fix approved, over the
+  latest epub-test-books release and fails on a worse verdict, a new U+FFFD or
+  a character that disappears (`examples/test_books.rs`).
+
+### Fixed
+
+- `fix.entity_missing_semicolon` no longer changes a link. Inside an attribute
+  value, a name without its `;` is now repaired as an HTML parser reads it
+  there: `href="…?id=7&lang=en"` becomes `…?id=7&amp;lang=en`, where it used to
+  become `…?id=7〈=en` (`lang` is U+2329 in the XHTML 1 entity set). A legacy
+  name that HTML still reads without `;` (`&copy`, `&nbsp`, …) and that is not
+  followed by `=` is still replaced by its character. Text content is repaired
+  as before. A file whose tags cannot be bounded is declined. Reported in
+  ePubLift/epublift#81 (#11); epub-test-books sets #955 and #958 are its tests.
+
 ## [0.52.0] - 2026-12-10
 
 ### Added

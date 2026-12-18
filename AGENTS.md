@@ -210,7 +210,8 @@ calling it again replaces the previous run. After that, read `revealed()`,
   until the next run. Running again on the output can help.
 - **The container writer** (`src/zipwrite.rs`) copies untouched entries verbatim:
   both headers, data descriptor and order, with only the offset patched. Rewritten
-  entries keep their header fields; CRC and sizes follow the new data. Bytes outside
+  entries keep their header fields; CRC and sizes follow the new data, deflated at
+  level 9. Bytes outside
   every entry are not written. `zip` is used for reading only.
 - **MSRV** is Rust 1.95. Pure Rust, with no C dependencies.
 
@@ -240,9 +241,13 @@ about books unlike those. A zero means only that this library holds no such case
 | 2026-12-10, 0.51.0 → epubveri 0.58.0 | 1,635 (shelf and epub-test-books at `137d068c`) | Every fix approved: plan, outcomes and repaired bytes unchanged in every book, none reverted. epubveri now reports EPUB 2 style sheets that go beyond CSS2, so findings change in 314 books, all under `css.css2.*`; in 5 of them a few appear only after `fix.package_version` makes the book EPUB 2, and are counted as revealed. 142 shelf books and 54 epub-test-books sets that ended valid no longer do. |
 | 2026-12-10, with `fix.border_current_color` | 1,635 (shelf and epub-test-books at `137d068c`) | Every fix approved, against the same code without it. 31 shelf books change: `currentColor` goes from 32 style sheets' border shorthands, none reverted, 56 `css.css2.value` findings go and no other count moves, and 11 books end valid. Applied alone, each rewritten file differs from its original only by the deleted keyword and its whitespace. |
 | 2026-12-10, with four more CSS2 repairs | 1,635 (shelf and epub-test-books at `137d068c`) | Every fix approved, against the code before them. 120 books change, 198 fixes, none reverted: 110 unused `@namespace` rules deleted, 82 `grey` or `overflow: unset` rewritten, 4 `@charset` labels quoted, 2 pseudo-elements written with one colon. 198 findings go and no other count moves; 25 books end valid. Applied alone, each changed file differs from its original only by that edit. |
+| 2026-12-18, 0.52.0 → 0.53.0 | 1,406 (452 shelf books, epub-test-books v0.14.0) | Every fix approved, with epubveri 0.59.0 and the round's lock: findings, plan and outcomes unchanged in every book but two, none reverted. The two are the epub-test-books sets for `&lang=` in a link (#955, #958): 0.52.0 wrote `〈` into the URL, 0.53.0 writes `&amp;lang=` and both end with no finding. Repaired bytes change in 253 books through deflate level 9: 184 smaller, 69 larger, 0.04% smaller in all; the largest growth is 1.6%, in a sample of scrambled text, where zlib-rs at level 9 compresses worse than at 8. No shelf book draws `fix.entity_missing_semicolon`. |
 
-Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.52.0,
-`cargo test --workspace` passes 683 tests. `examples/fuzz.rs` corrupts two defective
+Before a release, `scripts/preflight.sh` runs everything CI runs. At 0.53.0,
+`cargo test --workspace` passes 687 tests. It also runs `examples/test_books.rs`:
+`repair`, every fix approved, over the latest epub-test-books release, failing on a
+worse verdict, a new U+FFFD or a character that disappears from the book (RELEASING
+§4). `examples/fuzz.rs` corrupts two defective
 seed books and runs each result through `repair()` with every fix approved, looking
 for panics.
 
