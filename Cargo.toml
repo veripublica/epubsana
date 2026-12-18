@@ -550,10 +550,15 @@ members = ["epubsana-wasm"]
 # twelve `css.css2.*` keys; no fixer reads them yet. On 1,635 books (shelf +
 # epub-test-books), plan, outcome and repaired bytes identical to 0.57.0; only
 # `css.css2.*` counts move.
+# 0.59.0 (2026-12-18, R19 round 2026-12-17; roxmltree 0.21.3): five shapes
+# 0.58.0 called valid are fatal RSC-016 (`&#xD800;`-style references as
+# `entity_reference`, `<?xml?>`-target PIs as `syntax`); no fixer reads either
+# kind. On 452 shelf books and epub-test-books v0.14.0, census, plan and
+# outcome identical to 0.58.0 apart from our own #11 fix.
 #
 # For local co-development of epubveri, add an uncommitted override:
 #   [patch.crates-io] epubveri = { path = "../epubveri" }
-epubveri = "0.58.0"
+epubveri = "0.59.0"
 # CSS, located: the family's own parser, taken directly as a peer (Baris,
 # 2026-10-18; epubveri will not re-export it). Two conditions. **One styloria
 # in the lock**: the requirement is epubveri's own (`0.25`), so the text we
@@ -590,8 +595,9 @@ unicode-normalization = "0.1.25"
 # weight, and byte ranges line up with the positions epubveri reports.
 # 0.21 matches attributes by local name (ignoring namespace); see the
 # `attr_no_ns` helper in src/fixers.rs for how no-namespace lookups stay exact.
-# 0.21.2 parses element content without recursing per level.
-roxmltree = "0.21.2"
+# 0.21.2 parses element content without recursing per level. 0.21.3 is
+# epubveri 0.59.0's: the five shapes it made fatal fail our parse too.
+roxmltree = "0.21.3"
 # `--format json`: the shared veripublica envelope (FORMATS.md). serde_json is
 # the CLI's only user, but the envelope types are public so the wasm binding and
 # any embedder emit the identical shape.
