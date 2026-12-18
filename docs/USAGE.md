@@ -793,7 +793,7 @@ These invariants hold for every fixer:
   local and central ZIP headers are copied through as they are, and entry order
   (in the file and in the central directory) and directory entries are kept. A
   rewritten entry keeps its header fields too; only its CRC and sizes follow
-  the new data.
+  the new data, which is deflated at level 9.
 - **The container is never quietly normalized.** epubsana does not repackage
   anything as a side effect of writing output — not even a `mimetype` entry that
   violates OCF. If your packaging is wrong, epubveri reports it and it stays

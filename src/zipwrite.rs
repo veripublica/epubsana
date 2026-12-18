@@ -384,14 +384,16 @@ fn entry_count(n: usize) -> Result<u16, Error> {
 }
 
 /// `data`'s CRC-32 and its bytes compressed by `method`. Only the two methods
-/// an entry can have been loaded with are written.
+/// an entry can have been loaded with are written. Deflate runs at level 9,
+/// the level epublift packs books at: an entry a fix rewrote must not come out
+/// larger than the tool before us wrote it (epublift, 2026-12-15).
 fn encode(data: &[u8], method: u16, name: &str) -> Result<(u32, Vec<u8>), Error> {
     let mut crc = flate2::Crc::new();
     crc.update(data);
     let body = match method {
         STORED => data.to_vec(),
         DEFLATED => {
-            let mut e = DeflateEncoder::new(Vec::new(), Compression::default());
+            let mut e = DeflateEncoder::new(Vec::new(), Compression::best());
             e.write_all(data)?;
             e.finish()?
         }
@@ -541,6 +543,22 @@ mod tests {
         block.extend_from_slice(&[0x66, 0x66, 9, 0, 1]);
         assert_eq!(extra_fields(&block).count(), 1);
         assert_eq!(without_zip64(&block), block[..5]);
+    }
+
+    /// A deflated entry is written at level 9, not flate2's default 6.
+    #[test]
+    fn deflate_runs_at_level_nine() {
+        let data: Vec<u8> = (0..20_000u32)
+            .flat_map(|i| format!("<p class=\"c{}\">line {i}</p>\n", i % 37).into_bytes())
+            .collect();
+        let at = |level| {
+            let mut e = DeflateEncoder::new(Vec::new(), Compression::new(level));
+            e.write_all(&data).unwrap();
+            e.finish().unwrap()
+        };
+        let (_, body) = encode(&data, DEFLATED, "x").unwrap();
+        assert_eq!(body, at(9));
+        assert_ne!(body, at(6), "precondition: the levels differ on this input");
     }
 
     #[test]
