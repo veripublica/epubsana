@@ -127,6 +127,27 @@ check "one styloria, epubveri and zip in the lock" \
 check "the lock holds the update round's targets" \
   python3 -I ../veripublica/tools/family-deps.py --targets epubsana --check
 
+# RELEASING §4 (2026-12-18): repair, every fix approved, over the latest
+# epub-test-books release, read in place at its tag; a worse verdict, a new
+# U+FFFD or a lost character fails (examples/test_books.rs). The checkout is
+# only read: it must already sit at the newest tag on its origin.
+ETB=../epub-test-books
+if [ -d "$ETB/books" ]; then
+  LATEST=$(git -C "$ETB" ls-remote -q --tags --refs --sort=-v:refname origin 'v*' 2>/dev/null \
+    | head -1 | sed 's|.*refs/tags/||')
+  HERE=$(git -C "$ETB" describe --tags --exact-match HEAD 2>/dev/null)
+  if [ -z "$LATEST" ]; then
+    bad "epub-test-books: cannot read its latest tag from origin"
+  elif [ "$HERE" != "$LATEST" ] || [ -n "$(git -C "$ETB" status --porcelain)" ]; then
+    bad "epub-test-books is at '${HERE:-untagged}', not a clean $LATEST"
+  else
+    check "repair over epub-test-books $LATEST (verdicts and characters)" \
+      cargo run -q --release --locked --example test_books -- "$ETB/books"
+  fi
+else
+  bad "epub-test-books not found at $ETB"
+fi
+
 MSRV=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)
 if rustup run "$MSRV" rustc -V >/dev/null 2>&1; then
   check "compiles at the MSRV ($MSRV)" rustup run "$MSRV" cargo check --workspace --locked
