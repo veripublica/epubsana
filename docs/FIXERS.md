@@ -203,6 +203,20 @@ character is neither `;` (already terminated — nothing to do) nor a name chara
 (`&notin;` is not an unterminated `&not`). So a correct `&name;` elsewhere in the
 file, and a longer entity that merely starts with this name, are never touched.
 
+**Inside an attribute value** the repair is what an HTML parser reads there
+(WHATWG, *named character reference state*), because an XML parser reads nothing
+and an HTML parser has exactly one reading. A name without `;` in an attribute
+is a character only when the name is one of the legacy names HTML still accepts
+without a semicolon (`amp`, `lt`, `gt`, `quot`, `nbsp`, `copy`, `eacute`, … the
+Latin-1 set) **and** the next character is not `=`. Then the repair is the
+same as in text. Otherwise HTML keeps the characters as written, and so does
+the repair: the `&` is escaped (`href="…?id=7&lang=en"` → `…?id=7&amp;lang=en`,
+not `…?id=7〈=en`). Text content is unchanged by this rule.
+
+An attribute value is found by scanning the document's tags (quotes respected;
+comments, processing instructions, CDATA and the DOCTYPE skipped). If a tag
+cannot be bounded, the file is declined.
+
 **Why it's safe.** For a mapped entity, the character is exactly what the reference
 denotes — the same content-preserving substitution as the undeclared case, and it
 removes the malformed reference outright. For a predefined entity, inserting the

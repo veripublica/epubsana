@@ -407,32 +407,91 @@ fn missing_semicolon_replacement(name: &str) -> Option<String> {
     }
 }
 
-/// Replace every unterminated `&name` in `text` with `replacement`. A match
-/// counts only where the character right after the name is neither `;` (already
-/// terminated) nor a name character (`&notin;` is not an unterminated `&not`), so
-/// correct references and longer entities are never touched.
-fn replace_unterminated_entity(text: &str, name: &str, replacement: &str) -> String {
-    let needle = format!("&{name}");
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find(&needle) {
-        let after = &rest[i + needle.len()..];
-        let next = after.chars().next();
-        let terminated = next == Some(';');
-        let name_continues = next.is_some_and(|c| c.is_ascii_alphanumeric());
-        out.push_str(&rest[..i]);
-        if terminated || name_continues {
-            // Not our unterminated ref — keep it verbatim and move past the `&`
-            // so we don't rescan and loop.
-            out.push('&');
-            rest = &rest[i + 1..];
-        } else {
-            out.push_str(replacement);
-            rest = after;
+/// The names an HTML parser still reads as a character without their `;`: the
+/// entries of WHATWG's named character reference table that have no semicolon.
+const LEGACY_NO_SEMICOLON: [&str; 106] = [
+    "AElig", "AMP", "Aacute", "Acirc", "Agrave", "Aring", "Atilde", "Auml", "COPY", "Ccedil",
+    "ETH", "Eacute", "Ecirc", "Egrave", "Euml", "GT", "Iacute", "Icirc", "Igrave", "Iuml", "LT",
+    "Ntilde", "Oacute", "Ocirc", "Ograve", "Oslash", "Otilde", "Ouml", "QUOT", "REG", "THORN",
+    "Uacute", "Ucirc", "Ugrave", "Uuml", "Yacute", "aacute", "acirc", "acute", "aelig", "agrave",
+    "amp", "aring", "atilde", "auml", "brvbar", "ccedil", "cedil", "cent", "copy", "curren", "deg",
+    "divide", "eacute", "ecirc", "egrave", "eth", "euml", "frac12", "frac14", "frac34", "gt",
+    "iacute", "icirc", "iexcl", "igrave", "iquest", "iuml", "laquo", "lt", "macr", "micro",
+    "middot", "nbsp", "not", "ntilde", "oacute", "ocirc", "ograve", "ordf", "ordm", "oslash",
+    "otilde", "ouml", "para", "plusmn", "pound", "quot", "raquo", "reg", "sect", "shy", "sup1",
+    "sup2", "sup3", "szlig", "thorn", "times", "uacute", "ucirc", "ugrave", "uml", "uuml",
+    "yacute", "yen", "yuml",
+];
+
+/// The repairs of every unterminated `&name` of `names` in `text`: an edit for
+/// each. A match counts only where the character right after the name is
+/// neither `;` (already terminated) nor a name character (`&notin;` is not an
+/// unterminated `&not`), so correct references and longer entities are never
+/// touched. In an attribute value the repair is what an HTML parser reads there
+/// (WHATWG, named character reference state): the character only for a legacy
+/// name not followed by `=`, the characters as written (`&amp;name`) otherwise;
+/// `href="?id=7&lang=en"` keeps its link. `None` if a tag cannot be bounded.
+fn plan_missing_semicolons(text: &str, names: &[&str]) -> Option<Vec<MetaEdit>> {
+    let values = attribute_value_ranges(text)?;
+    let in_value = |i: usize| {
+        let k = values.partition_point(|v| v.end <= i);
+        values.get(k).is_some_and(|v| v.contains(&i))
+    };
+    let mut edits = Vec::new();
+    for &name in names {
+        let Some(repl) = missing_semicolon_replacement(name) else {
+            continue; // unrecognized — never guessed
+        };
+        let needle = format!("&{name}");
+        for (i, _) in text.match_indices(&needle) {
+            let next = text[i + needle.len()..].chars().next();
+            if next == Some(';') || next.is_some_and(|c| c.is_ascii_alphanumeric()) {
+                continue;
+            }
+            let as_written =
+                in_value(i) && (next == Some('=') || !LEGACY_NO_SEMICOLON.contains(&name));
+            edits.push(MetaEdit {
+                range: i..i + needle.len(),
+                replacement: if as_written {
+                    format!("&amp;{name}")
+                } else {
+                    repl.clone()
+                },
+            });
         }
     }
-    out.push_str(rest);
-    out
+    Some(edits)
+}
+
+/// The byte ranges of the quoted attribute values of every start tag in
+/// `text`, a markup document that need not be well-formed, in document order.
+/// Comments, processing instructions and CDATA sections are skipped; any other
+/// `<` not followed by a name start (an end tag, the DOCTYPE, a bare `<` in
+/// text) opens no attribute. `None` if a tag cannot be bounded.
+fn attribute_value_ranges(text: &str) -> Option<Vec<Range<usize>>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(p) = text[at..].find('<') {
+        at += p;
+        let rest = &text[at..];
+        let until = |end: &str| rest.find(end).map(|p| p + end.len());
+        if rest.starts_with("<!--") {
+            at += until("-->")?;
+        } else if rest.starts_with("<?") {
+            at += until("?>")?;
+        } else if rest.starts_with("<![CDATA[") {
+            at += until("]]>")?;
+        } else if rest[1..].starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | ':')) {
+            let len = start_tag_len(rest)?;
+            for (_, v) in tag_values(&rest[..len])? {
+                out.push(at + v.start..at + v.end);
+            }
+            at += len;
+        } else {
+            at += 1;
+        }
+    }
+    Some(out)
 }
 
 /// `RSC-016` / `htm.entity.missing_semicolon`: a named entity reference lacking
@@ -467,29 +526,34 @@ fn entity_missing_semicolon(report: &Report, ws: &Workspace) -> Vec<ProposedFix>
 
     let mut fixes = Vec::new();
     for (file, names) in by_file {
-        if ws.get_text(&file).is_none() {
+        let names: Vec<String> = names.into_keys().collect();
+        let Some(text) = ws.get_text(&file) else {
+            continue;
+        };
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let Some(edits) = plan_missing_semicolons(&text, &refs) else {
+            continue; // a tag that cannot be bounded: an attribute value is unknown
+        };
+        if edits.is_empty() {
             continue;
         }
+        // (name, replacement) -> occurrences, for the preview.
+        let mut kinds: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for e in &edits {
+            let name = &text[e.range.start + 1..e.range.end];
+            *kinds.entry((name, e.replacement.as_str())).or_insert(0) += 1;
+        }
         let distinct = names.len();
-        let total: usize = names.values().sum();
-
-        let preview: Vec<Change> = names
+        let total = edits.len();
+        let preview: Vec<Change> = kinds
             .iter()
-            .map(|(name, count)| {
-                let repl = missing_semicolon_replacement(name).unwrap_or_default();
-                Change {
-                    path: file.clone(),
-                    note: format!("close &{name} → \"{repl}\" ({count}×)"),
-                }
+            .map(|((name, repl), count)| Change {
+                path: file.clone(),
+                note: format!("close &{name} → \"{repl}\" ({count}×)"),
             })
             .collect();
-
-        let repls: Vec<(String, String)> = names
-            .keys()
-            .map(|name| (name.clone(), missing_semicolon_replacement(name).unwrap()))
-            .collect();
         let file_for_apply = file.clone();
-        let summary = names.keys().cloned().collect::<Vec<_>>().join(", ");
+        let summary = names.join(", ");
 
         fixes.push(ProposedFix {
             fix_id: "fix.entity_missing_semicolon",
@@ -509,16 +573,18 @@ fn entity_missing_semicolon(report: &Report, ws: &Workspace) -> Vec<ProposedFix>
                 "A named entity reference without its closing ';' is not well-formed XML, so the \
                  document does not open. Each recognized name is replaced by the character it \
                  denotes (which needs no DTD), or — for the XML-predefined entities, whose \
-                 character is the bare delimiter itself — closed with the missing ';'. Only the \
-                 unterminated occurrences are touched; a correct reference is left alone."
+                 character is the bare delimiter itself — closed with the missing ';'. Inside an \
+                 attribute value it is repaired as an HTML parser reads it there, so a link such \
+                 as '?id=7&lang=en' keeps its address ('&amp;lang'). Only the unterminated \
+                 occurrences are touched; a correct reference is left alone."
                     .to_string(),
             preview,
             apply_fn: Box::new(move |ws: &mut Workspace| {
-                if let Some(mut text) = ws.get_text(&file_for_apply) {
-                    for (name, repl) in &repls {
-                        text = replace_unterminated_entity(&text, name, repl);
-                    }
-                    ws.set_text(&file_for_apply, text);
+                let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                if let Some(text) = ws.get_text(&file_for_apply)
+                    && let Some(edits) = plan_missing_semicolons(&text, &refs)
+                {
+                    ws.set_text(&file_for_apply, apply_edits(&text, edits));
                 }
             }),
         });
@@ -3972,6 +4038,9 @@ fn tag_values(tag: &str) -> Option<Vec<(&str, Range<usize>)>> {
         let name = tag[at..eq].trim_end_matches(is_xml_space);
         let name = &name[name.rfind(is_xml_space).map_or(0, |p| p + 1)..];
         let open = eq + tag[eq..].find(['"', '\''])?;
+        if !tag[eq + 1..open].chars().all(is_xml_space) {
+            return None; // an unquoted value: not bounded
+        }
         let quote = tag[open..].chars().next()?;
         let close = open + 1 + tag[open + 1..].find(quote)?;
         out.push((name, open + 1..close));
@@ -24785,35 +24854,120 @@ mod tests {
         ));
     }
 
+    /// `text` after [`plan_missing_semicolons`] for `name`.
+    fn semi(text: &str, name: &str) -> String {
+        apply_edits(text, plan_missing_semicolons(text, &[name]).unwrap())
+    }
+
+    /// epubsana#11: in an attribute value, a name HTML does not read without
+    /// `;`, or one followed by `=`, keeps its characters; a legacy name before
+    /// anything else is the character, as in text.
+    #[test]
+    fn missing_semicolon_in_an_attribute_is_read_as_html_reads_it() {
+        let link = r#"<p><a href="https://example.org/page?id=7&lang=en">x &lang y</a></p>"#;
+        assert_eq!(
+            semi(link, "lang"),
+            r#"<p><a href="https://example.org/page?id=7&amp;lang=en">x 〈 y</a></p>"#
+        );
+        assert_eq!(
+            semi(
+                r#"<a href='?a=1&copy=2' title="&copy 2020">&copy=</a>"#,
+                "copy"
+            ),
+            r#"<a href='?a=1&amp;copy=2' title="© 2020">©=</a>"#
+        );
+        assert_eq!(
+            semi(r#"<a href="?x&amp=1&amp" title="a &apos b">"#, "amp"),
+            r#"<a href="?x&amp;amp=1&amp;" title="a &apos b">"#
+        );
+        assert_eq!(
+            semi(r#"<img alt="a &apos b"/>"#, "apos"),
+            r#"<img alt="a &amp;apos b"/>"#
+        );
+        // `>` in a value does not end the tag; what looks like a tag in a
+        // comment, a PI or CDATA holds no attribute; a bare `<` is text.
+        let doc = r#"<!DOCTYPE html [ <!ENTITY e "x"> ]><?pi <b c="&lang"?><!-- <b c="&lang"> --><![CDATA[<b c="&lang">]]><p a="x>y&lang">1 < 2 &lang</p>"#;
+        assert_eq!(
+            semi(doc, "lang"),
+            doc.replace("y&lang", "y&amp;lang")
+                .replace("&lang", "\u{2329}")
+        );
+    }
+
+    /// An attribute the scan cannot bound declines the file.
+    #[test]
+    fn missing_semicolon_declines_an_unbounded_tag() {
+        for doc in [
+            r#"<a href=?id=7&lang=en title="t">x</a>"#,
+            r#"<a href="?id=7&lang=en>x</a>"#,
+            r#"<!-- <a href="?id=7&lang=en"> --"#,
+        ] {
+            assert!(plan_missing_semicolons(doc, &["lang"]).is_none(), "{doc}");
+        }
+        // A name may start with `_` or `:`.
+        assert_eq!(
+            semi(r#"<_p a="?&lang=1"/>"#, "lang"),
+            r#"<_p a="?&amp;lang=1"/>"#
+        );
+    }
+
+    /// epub-test-books #955 (EPUB 2, XHTML 1.1 DOCTYPE) and #958 (EPUB 3):
+    /// through the real detector, the link comes out as the author wrote it.
+    #[test]
+    fn a_query_parameter_named_like_an_entity_keeps_its_link() {
+        let link = r#"<a href="https://example.org/page?id=7&lang=en">x</a>"#;
+        let fixed = link.replace("&lang", "&amp;lang");
+        let ws = br_book(b"", "", &format!("<body><p>{link}</p></body>"), &[]);
+        let after = after_one(
+            ws,
+            "fix.entity_missing_semicolon",
+            "RSC-016",
+            "c.xhtml",
+            Tier::AutoSafe,
+        )
+        .expect("proposed in EPUB 2");
+        assert!(after.contains(&fixed), "{after}");
+        let ws = list_book("3.0", "", &format!("<p>{link}</p>"), None);
+        let after = after_one(
+            ws,
+            "fix.entity_missing_semicolon",
+            "RSC-016",
+            "c.html",
+            Tier::AutoSafe,
+        )
+        .expect("proposed in EPUB 3");
+        assert!(after.contains(&fixed), "{after}");
+    }
+
     #[test]
     fn missing_semicolon_maps_a_known_entity_to_its_character() {
-        let out = replace_unterminated_entity("a&nbsp b", "nbsp", "\u{00A0}");
+        let out = semi("a&nbsp b", "nbsp");
         assert_eq!(out, "a\u{00A0} b");
     }
 
     #[test]
     fn missing_semicolon_leaves_a_correct_reference_alone() {
         // The terminated `&nbsp;` must not be touched when repairing `&nbsp`.
-        let out = replace_unterminated_entity("x&nbsp;y&nbsp z", "nbsp", "\u{00A0}");
+        let out = semi("x&nbsp;y&nbsp z", "nbsp");
         assert_eq!(out, "x&nbsp;y\u{00A0} z");
     }
 
     #[test]
     fn missing_semicolon_does_not_touch_a_longer_entity_name() {
         // `&notin;` starts with `not` but is a different, complete entity.
-        let out = replace_unterminated_entity("p&notin;q", "not", "\u{00AC}");
+        let out = semi("p&notin;q", "not");
         assert_eq!(out, "p&notin;q");
     }
 
     #[test]
     fn missing_semicolon_repairs_at_end_of_text() {
-        let out = replace_unterminated_entity("ends with&nbsp", "nbsp", "\u{00A0}");
+        let out = semi("ends with&nbsp", "nbsp");
         assert_eq!(out, "ends with\u{00A0}");
     }
 
     #[test]
     fn missing_semicolon_repairs_every_unterminated_occurrence() {
-        let out = replace_unterminated_entity("&nbsp and&nbsp and &nbsp!", "nbsp", "\u{00A0}");
+        let out = semi("&nbsp and&nbsp and &nbsp!", "nbsp");
         assert_eq!(out, "\u{00A0} and\u{00A0} and \u{00A0}!");
     }
 
@@ -24825,7 +24979,7 @@ mod tests {
             missing_semicolon_replacement("amp").as_deref(),
             Some("&amp;")
         );
-        let out = replace_unterminated_entity("Tom &amp Jerry", "amp", "&amp;");
+        let out = semi("Tom &amp Jerry", "amp");
         assert_eq!(out, "Tom &amp; Jerry");
     }
 
