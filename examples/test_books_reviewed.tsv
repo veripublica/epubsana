@@ -1,0 +1,14 @@
+# New characters that a repair adds on purpose, looked at by hand and passed
+# (examples/test_books.rs; RELEASING §4: "look at it, then pass it").
+# book under epub-test-books/books <TAB> characters <TAB> why, release looked at
+# A character new to the whole book, or new to its attribute values alone, is
+# listed here; a worse verdict, a U+FFFD or a lost character is never passed.
+css-syntax-3/consume-block-contents/direction-in-unclosed-block/direction-in-unclosed-block.epub	U+007D	fix.css_unterminated closes the block the file leaves open; the book had no `}`; v0.14.0, 0.53.0
+css-syntax-3/consume-block-contents/unclosed-block/unclosed-block.epub	U+007D	fix.css_unterminated closes the block the file leaves open; the book had no `}`; v0.14.0, 0.53.0
+epub-2.0.1/ops/Section1.4.1.2/entity-nbsp-no-doctype/entity-nbsp-no-doctype.epub	U+00A0	the undeclared `&nbsp;` is written out as its character; v0.14.0, 0.53.0
+epub-3.3/resources/sec-xml-constraints/entity-nbsp/entity-nbsp.epub	U+00A0	the undeclared `&nbsp;` is written out as its character; v0.14.0, 0.53.0
+epub-3.3/resources/sec-xml-constraints/xml-iso-8859-1/xml-iso-8859-1.epub	U+00E9	fix.charset_transcode: the ISO-8859-1 byte E9 becomes UTF-8 `é` (a byte that is not UTF-8 is not counted before); v0.14.0, 0.53.0
+epub-3.3/resources/sec-xml-constraints/xml-windows-1252/xml-windows-1252.epub	U+201C U+201D	fix.charset_transcode: windows-1252 bytes 93/94 become UTF-8 quotes; v0.14.0, 0.53.0
+epub-2.0.1/package/Section2.4.2/ncx-uid-mismatch/ncx-uid-mismatch.epub	U+0034	attribute values: the NCX dtb:uid takes the package's unique identifier, which holds a `4`; v0.14.0, 0.53.0
+epub-3.3/package/sec-item-resource-properties/property-switch-missing/property-switch-missing.epub	U+0020	attribute values: `properties="mathml"` becomes `"mathml switch"`; v0.14.0, 0.53.0
+epub-3.3/resources/sec-xml-constraints/href-entity-no-semicolon/href-entity-no-semicolon.epub	U+003B	attribute values: the bare `&lang=` in the href becomes `&amp;lang=` (epubsana#11); v0.14.0, 0.53.0

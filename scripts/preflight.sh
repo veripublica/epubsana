@@ -127,9 +127,11 @@ check "one styloria, epubveri and zip in the lock" \
 check "the lock holds the update round's targets" \
   python3 -I ../veripublica/tools/family-deps.py --targets epubsana --check
 
-# RELEASING §4 (2026-12-18): repair, every fix approved, over the latest
-# epub-test-books release, read in place at its tag; a worse verdict, a new
-# U+FFFD or a lost character fails (examples/test_books.rs). The checkout is
+# RELEASING §4 (2026-12-18, 2026-12-19): repair, every fix approved, over the
+# latest epub-test-books release, read in place at its tag; a worse verdict, a
+# new U+FFFD, a lost character, or a character new to the book or to its
+# attribute values fails, unless looked at and listed in
+# examples/test_books_reviewed.tsv (examples/test_books.rs). The checkout is
 # only read: it must already sit at the newest tag on its origin.
 ETB=../epub-test-books
 if [ -d "$ETB/books" ]; then
@@ -141,7 +143,7 @@ if [ -d "$ETB/books" ]; then
   elif [ "$HERE" != "$LATEST" ] || [ -n "$(git -C "$ETB" status --porcelain)" ]; then
     bad "epub-test-books is at '${HERE:-untagged}', not a clean $LATEST"
   else
-    check "repair over epub-test-books $LATEST (verdicts and characters)" \
+    check "repair over epub-test-books $LATEST (verdicts, characters, attribute values)" \
       cargo run -q --release --locked --example test_books -- "$ETB/books"
   fi
 else
