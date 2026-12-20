@@ -123,12 +123,14 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(guide_dangling_references(report, ws));
     fixes.extend(guide_duplicate_references(report, ws));
     fixes.extend(guide_dangling_fragments(report, ws));
+    fixes.extend(guide_empty(report, ws));
     fixes.extend(content_document_invalid_ids(report, ws));
     fixes.extend(content_document_duplicate_ids(report, ws));
     fixes.extend(reference_wrong_path(report, ws));
     fixes.extend(ncx_src_wrong_path(report, ws));
     fixes.extend(fragment_wrong_path(report, ws));
     fixes.extend(package_identifier(report, ws));
+    fixes.extend(package_identifier_from_ncx(report, ws));
     fixes.extend(package_version(report, ws));
     fixes.extend(nested_anchors(report, ws));
     fixes.extend(nested_lists_in_lists(report, ws));
@@ -148,6 +150,7 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(css2_charset_quotes(report, ws));
     fixes.extend(css2_unused_namespace(report, ws));
     fixes.extend(css2_font_face_panose(report, ws));
+    fixes.extend(css2_invalid_value(report, ws));
     fixes.extend(css_missing_image(report, ws));
     fixes.extend(css_direction_ltr(report, ws));
     fixes.extend(navdoc_empty_navs(report, ws));
@@ -270,6 +273,7 @@ pub fn handled_rules() -> &'static [&'static str] {
         "opf.metadata.date_invalid",
         "opf.metadata.empty_element",
         "opf.metadata.invalid_dcterms_modified",
+        "opf.metadata.missing_identifier",
         "opf.ncx.content_src_missing_resource",
         "opf.ncx.content_src_unencoded_space",
         "opf.package.dc_value_not_empty",
@@ -2228,6 +2232,177 @@ fn rootfile_slash_at(ws: &Workspace, full_path: &str) -> Option<usize> {
         .map(|a| a.range_value().start);
     let at = hits.next()?;
     (hits.next().is_none() && text[at..].starts_with('/')).then_some(at)
+}
+
+/// `RSC-005` / `opf.package.schema_violation`, `incomplete_content`, on a
+/// `<guide>` with no `<reference>`: the empty guide is deleted with the
+/// whitespace before it. AutoSafe: it names nothing (`docs/FIXERS.md`).
+fn guide_empty(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let opfs: BTreeSet<String> = report
+        .messages
+        .iter()
+        .filter(|m| {
+            is_schema_violation(
+                m,
+                "opf.package.schema_violation",
+                ViolationKind::IncompleteContent,
+            ) && m.params.first().map(String::as_str) == Some("guide")
+        })
+        .filter_map(|m| m.location.clone())
+        .collect();
+    let mut fixes = Vec::new();
+    for opf in opfs {
+        if ws.get_text(&opf).and_then(|t| empty_guide(&t)).is_none() {
+            continue;
+        }
+        let opf_for_apply = opf.clone();
+        fixes.push(ProposedFix {
+            fix_id: "fix.guide_empty",
+            addresses_id: "RSC-005".to_string(),
+            addresses_rule: Some("opf.package.schema_violation"),
+            addresses_severity: addressed_severity(
+                report,
+                "RSC-005",
+                Some("opf.package.schema_violation"),
+            ),
+            tier: Tier::AutoSafe,
+            title: format!("Delete the empty <guide> in {opf}"),
+            rationale: "A <guide> must hold at least one <reference>, and this one holds \
+                 none. The guide is optional and an empty one names nothing a reading system \
+                 could use, so deleting it loses nothing."
+                .to_string(),
+            preview: vec![Change {
+                path: opf.clone(),
+                note: "delete the empty <guide>".to_string(),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some(text) = ws.get_text(&opf_for_apply)
+                    && let Some(range) = empty_guide(&text)
+                {
+                    let edit = MetaEdit {
+                        range,
+                        replacement: String::new(),
+                    };
+                    ws.set_text(&opf_for_apply, apply_edits(&text, vec![edit]));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// The range of the package's one `<guide>`, with the whitespace before it,
+/// when it holds nothing but XML whitespace.
+fn empty_guide(opf: &str) -> Option<Range<usize>> {
+    let doc = parse_xml(opf)?;
+    let mut guides = doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "guide");
+    let guide = guides.next()?;
+    if guides.next().is_some()
+        || guide
+            .children()
+            .any(|c| !c.is_text() || !c.text().unwrap_or("").chars().all(is_xml_space))
+    {
+        return None;
+    }
+    Some(with_leading_whitespace(opf, guide.range()))
+}
+
+/// [`package_identifier_from_ncx`]'s rule.
+const MISSING_IDENTIFIER: &str = "opf.metadata.missing_identifier";
+
+/// The Dublin Core elements namespace.
+const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
+
+/// `RSC-005` / `opf.metadata.missing_identifier`: the package has no
+/// `<dc:identifier>`. Where its NCX `dtb:uid` holds one, that value is added
+/// under the package's declared `unique-identifier`. ConfirmNeeded
+/// (`docs/FIXERS.md`).
+fn package_identifier_from_ncx(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let opfs: BTreeSet<String> = report
+        .messages
+        .iter()
+        .filter(|m| m.rule == Some(MISSING_IDENTIFIER))
+        .filter_map(|m| m.location.clone())
+        .collect();
+    let mut fixes = Vec::new();
+    for opf in opfs {
+        let Some((_, id, value)) = identifier_from_ncx(ws, &opf) else {
+            continue;
+        };
+        let opf_for_apply = opf.clone();
+        fixes.push(ProposedFix {
+            fix_id: "fix.package_identifier_from_ncx",
+            addresses_id: "RSC-005".to_string(),
+            addresses_rule: Some(MISSING_IDENTIFIER),
+            addresses_severity: addressed_severity(report, "RSC-005", Some(MISSING_IDENTIFIER)),
+            tier: Tier::ConfirmNeeded,
+            title: format!("Add the package identifier from the NCX in {opf}"),
+            rationale: "The package has no dc:identifier, which is required, and its \
+                 unique-identifier names an id nothing carries. The NCX dtb:uid must be the \
+                 package's unique identifier, so its value is the book's own identifier: it is \
+                 added as a dc:identifier with the id the package names. Nothing is generated."
+                .to_string(),
+            preview: vec![Change {
+                path: opf.clone(),
+                note: format!("add <dc:identifier id=\"{id}\">{value}</dc:identifier>"),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some((edit, _, _)) = identifier_from_ncx(ws, &opf_for_apply)
+                    && let Some(text) = ws.get_text(&opf_for_apply)
+                {
+                    ws.set_text(&opf_for_apply, apply_edits(&text, vec![edit]));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// The insertion of a `<dc:identifier>` holding the NCX `dtb:uid` before the
+/// first child element of `<metadata>`, with the id and the value. `None`
+/// (decline) as `docs/FIXERS.md` lists.
+fn identifier_from_ncx(ws: &Workspace, opf: &str) -> Option<(MetaEdit, String, String)> {
+    let mut values = BTreeSet::new();
+    for name in ws.names() {
+        if !name.to_ascii_lowercase().ends_with(".ncx") {
+            continue;
+        }
+        let (_, v) = find_dtb_uid_meta(&ws.get_text(name)?)?;
+        values.insert(trim_xml(&v).to_string());
+    }
+    let mut values = values.into_iter();
+    let value = values.next()?;
+    if values.next().is_some() || value.is_empty() || crate::workspace::has_stray_bytes(&value) {
+        return None;
+    }
+    let text = ws.get_text(opf)?;
+    let doc = parse_xml(&text)?;
+    let package = doc.root_element();
+    let id = package.attr_no_ns("unique-identifier")?;
+    if !is_ncname(id) {
+        return None;
+    }
+    let metadata = package
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "metadata")?;
+    let first = metadata.children().find(|n| n.is_element())?;
+    let prefix = metadata.lookup_prefix(DC_NS).filter(|p| !p.is_empty())?;
+    let at = first.range().start;
+    let before = &text[..at];
+    let indent = &before[before.trim_end_matches(is_xml_space).len()..];
+    Some((
+        MetaEdit {
+            range: at..at,
+            replacement: format!(
+                r#"<{prefix}:identifier id="{id}">{}</{prefix}:identifier>{indent}"#,
+                escape_xml_text(&value)
+            ),
+        },
+        id.to_string(),
+        value,
+    ))
 }
 
 /// `RSC-020` / `opf.manifest_item.unencoded_space_in_href`: a manifest `item`
@@ -11163,6 +11338,144 @@ fn declaration_line(css: &str, decl: Range<usize>) -> Range<usize> {
     let alone = (start == 0 || css[..start].ends_with('\n'))
         && (r.end == css.len() || css[..r.end].ends_with('\n'));
     if alone { start..r.end } else { r }
+}
+
+/// The keywords [`css2_invalid_value`] takes, by property: values no CSS
+/// level defines for it, so every reader drops the declaration
+/// (`docs/FIXERS.md` gives the grammar each is checked against).
+const NO_LEVEL_VALUES: [(&str, &[&str]); 4] = [
+    ("font-style", &["bold", "bolder", "lighter"]),
+    (
+        "text-align",
+        &["align-left", "align-right", "align-center", "align-justify"],
+    ),
+    ("font-size", &["normal"]),
+    ("text-indent", &["left", "right", "center"]),
+];
+
+/// Whether `value`, as written, is one keyword [`NO_LEVEL_VALUES`] lists for
+/// `property`.
+fn is_no_level_value(property: &str, value: &str) -> bool {
+    NO_LEVEL_VALUES.iter().any(|(p, values)| {
+        property.eq_ignore_ascii_case(p) && values.iter().any(|v| value.eq_ignore_ascii_case(v))
+    })
+}
+
+/// `CSS-008` / `css.css2.value` on a declaration whose value no CSS level
+/// has ([`NO_LEVEL_VALUES`]): every reader drops it, so it is deleted.
+/// ConfirmNeeded: it deletes CSS (Baris, 2026-12-20).
+fn css2_invalid_value(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let mut fixes = Vec::new();
+    for (file, facts) in css2_facts(report, CSS2_VALUE_RULE) {
+        let named: BTreeSet<(String, String)> = facts
+            .iter()
+            .filter_map(|p| match p {
+                [property, value, ..] if is_no_level_value(property, value) => {
+                    Some((property.to_ascii_lowercase(), value.to_ascii_lowercase()))
+                }
+                _ => None,
+            })
+            .collect();
+        if named.is_empty() || !ws.text_round_trips(file) {
+            continue;
+        }
+        let Some(text) = ws.get_text(file) else {
+            continue;
+        };
+        let Some(edits) = no_level_deletions(file, &text, &named) else {
+            continue;
+        };
+        let n = edits.len();
+        let first = text[edits[0].range.clone()].trim();
+        let note = format!("{first} → (deleted)");
+        let file_for_apply = file.to_string();
+        fixes.push(ProposedFix {
+            fix_id: "fix.css2_invalid_value",
+            addresses_id: "CSS-008".to_string(),
+            addresses_rule: Some(CSS2_VALUE_RULE),
+            addresses_severity: addressed_severity(report, "CSS-008", Some(CSS2_VALUE_RULE)),
+            tier: Tier::ConfirmNeeded,
+            title: format!(
+                "Delete {n} declaration{} no CSS level accepts in {file}",
+                if n == 1 { "" } else { "s" }
+            ),
+            rationale: "No CSS level defines this value for the property (such as \
+                 `font-style: bold`), so every reader drops the declaration as it parses the \
+                 style sheet, and the rest of the rule applies as before. Deleting it changes \
+                 nothing a reader following CSS sees. It deletes CSS, so it asks first."
+                .to_string(),
+            preview: vec![Change {
+                path: file.to_string(),
+                note: if n == 1 {
+                    note
+                } else {
+                    format!("{note}, and {} more like it", n - 1)
+                },
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some(text) = ws.get_text(&file_for_apply)
+                    && let Some(edits) = no_level_deletions(&file_for_apply, &text, &named)
+                {
+                    ws.set_text(&file_for_apply, apply_edits(&text, edits));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// The deletions of every declaration of `file` whose lowercased property and
+/// value are in `named`, in style rules, `@font-face`, `@page` and rules
+/// nested in at-rules; `None` when there is none.
+fn no_level_deletions(
+    file: &str,
+    text: &str,
+    named: &BTreeSet<(String, String)>,
+) -> Option<Vec<MetaEdit>> {
+    fn visit(
+        css: &str,
+        rule: &styloria::Rule<'_>,
+        named: &BTreeSet<(String, String)>,
+        out: &mut Vec<MetaEdit>,
+    ) {
+        let Some(block) = rule.block() else { return };
+        for item in &block.node {
+            match item {
+                styloria::BlockItem::Declaration(d) => {
+                    // One keyword: a comment can only follow it.
+                    let (Some(first), Some(last)) = (d.node.value.first(), d.node.value.last())
+                    else {
+                        continue;
+                    };
+                    let value = &css[first.span.start..last.span.end];
+                    let key = (d.node.name.to_ascii_lowercase(), value.to_ascii_lowercase());
+                    if named.contains(&key) {
+                        out.push(MetaEdit {
+                            range: declaration_line(css, d.span.start..d.span.end),
+                            replacement: String::new(),
+                        });
+                    }
+                }
+                // Rules nested in a style rule are not CSS2, and epubveri
+                // reads no value in them.
+                styloria::BlockItem::Rule(r) if matches!(rule, styloria::Rule::At(_)) => {
+                    visit(css, &r.node, named, out);
+                }
+                styloria::BlockItem::Rule(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for at in css_ranges(file, text) {
+        let css = &text[at.clone()];
+        let (sheet, _) = styloria::parse_stylesheet(css);
+        let mut edits = Vec::new();
+        for r in &sheet.rules {
+            visit(css, &r.node, named, &mut edits);
+        }
+        out.extend(shifted(at.start, edits));
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// `CSS-008` / `css.stylesheet.unterminated`: a `{` the stylesheet never
@@ -27624,5 +27937,225 @@ mod tests {
         assert_eq!(&css[declaration_line(css, y..y + 4)], "y: 2; ");
         let z = css.find("z: 3").unwrap();
         assert_eq!(&css[declaration_line(css, z..z + 4)], "z: 3;\n");
+    }
+
+    // ---- fix.guide_empty -----------------------------------------------
+
+    /// `ws` with `from` replaced by `to` in the package document.
+    fn with_opf(ws: &Workspace, from: &str, to: &str) -> Workspace {
+        let opf = ws.get_text("content.opf").unwrap();
+        assert!(opf.contains(from), "{from}");
+        with_entry(ws, "content.opf", opf.replacen(from, to, 1).as_bytes())
+    }
+
+    fn fixes_named(ws: &Workspace, id: &str) -> Vec<ProposedFix> {
+        plan(&ws.detect().unwrap(), ws, crate::Goal::Valid)
+            .into_iter()
+            .filter(|f| f.fix_id == id)
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_guide_is_deleted() {
+        let clean = ncx_book(NCX_ROOT);
+        let mut ws = with_opf(&clean, "</spine>", "</spine>\n  <guide>\n  </guide>");
+        let fixes = fixes_named(&ws, "fix.guide_empty");
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].tier, Tier::AutoSafe);
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        assert_eq!(
+            ws.get_text("content.opf").unwrap(),
+            clean.get_text("content.opf").unwrap()
+        );
+        assert_eq!(finding_keys(&ws), []);
+    }
+
+    /// Declined: a guide holding a comment, and a second guide.
+    #[test]
+    fn a_guide_is_left_unless_it_is_the_one_and_holds_nothing() {
+        let clean = ncx_book(NCX_ROOT);
+        for guides in ["<guide><!-- none yet --></guide>", "<guide/><guide/>"] {
+            let ws = with_opf(&clean, "</spine>", &format!("</spine>{guides}"));
+            assert!(
+                ws.detect()
+                    .unwrap()
+                    .messages
+                    .iter()
+                    .any(|m| is_schema_violation(
+                        m,
+                        "opf.package.schema_violation",
+                        ViolationKind::IncompleteContent
+                    ) && m.params.first().map(String::as_str) == Some("guide")),
+                "{guides}"
+            );
+            assert!(fixes_named(&ws, "fix.guide_empty").is_empty(), "{guides}");
+        }
+    }
+
+    // ---- fix.package_identifier_from_ncx --------------------------------
+
+    const DC_ID: &str = r#"<dc:identifier id="id">x</dc:identifier>"#;
+
+    #[test]
+    fn a_missing_identifier_is_taken_from_the_ncx() {
+        let clean = ncx_book(NCX_ROOT);
+        let mut ws = with_opf(&clean, DC_ID, "");
+        assert!(draws(&ws, MISSING_IDENTIFIER));
+        let fixes = fixes_named(&ws, "fix.package_identifier_from_ncx");
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].tier, Tier::ConfirmNeeded);
+        assert_eq!(
+            fixes[0].preview[0].note,
+            r#"add <dc:identifier id="id">x</dc:identifier>"#
+        );
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        assert_eq!(
+            ws.get_text("content.opf").unwrap(),
+            clean.get_text("content.opf").unwrap()
+        );
+        assert_eq!(finding_keys(&ws), []);
+    }
+
+    /// The prefix is the one the package binds, the indent the metadata's,
+    /// and the value is escaped.
+    #[test]
+    fn an_identifier_from_the_ncx_takes_the_packages_prefix_and_indent() {
+        let ws = with_opf(
+            &ncx_book(NCX_ROOT),
+            r#"<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier><dc:title>t</dc:title><dc:language>en</dc:language></metadata>"#,
+            "<metadata xmlns:d=\"http://purl.org/dc/elements/1.1/\">\n    <d:title>t</d:title>\n    <d:language>en</d:language></metadata>",
+        );
+        let ncx = ws
+            .get_text("toc.ncx")
+            .unwrap()
+            .replace(r#"content="x""#, r#"content=" a&amp;b ""#);
+        let mut ws = with_entry(&ws, "toc.ncx", ncx.as_bytes());
+        for f in fixes_named(&ws, "fix.package_identifier_from_ncx") {
+            f.apply(&mut ws);
+        }
+        assert!(ws.get_text("content.opf").unwrap().contains(
+            "<metadata xmlns:d=\"http://purl.org/dc/elements/1.1/\">\n    <d:identifier id=\"id\">a&amp;b</d:identifier>\n    <d:title>"
+        ));
+        assert!(!draws(&ws, MISSING_IDENTIFIER));
+        assert!(!draws(&ws, NCX_UID_MISMATCH));
+    }
+
+    /// Declined: no NCX, an empty `dtb:uid`, two NCX files that disagree, no
+    /// `unique-identifier`, and Dublin Core as the default namespace.
+    #[test]
+    fn a_missing_identifier_is_left_without_one_value_and_one_place() {
+        let book = with_opf(&ncx_book(NCX_ROOT), DC_ID, "");
+        let second = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>{NCX_ROOT}<head><meta name="dtb:uid" content="y"/></head><docTitle><text>t</text></docTitle><navMap><navPoint id="p1" playOrder="1"><navLabel><text>c</text></navLabel><content src="c.xhtml"/></navPoint></navMap></ncx>"#
+        );
+        let empty_uid = book
+            .get_text("toc.ncx")
+            .unwrap()
+            .replace(r#"content="x""#, r#"content=" ""#);
+        for ws in [
+            with_opf(&plain_book(), DC_ID, ""),
+            with_entry(&book, "toc.ncx", empty_uid.as_bytes()),
+            with_entry(&book, "other.ncx", second.as_bytes()),
+            with_opf(&book, r#" unique-identifier="id""#, ""),
+            with_opf(
+                &book,
+                r#" unique-identifier="id""#,
+                r#" unique-identifier="1d""#,
+            ),
+            with_opf(
+                &book,
+                r#"<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>t</dc:title><dc:language>en</dc:language></metadata>"#,
+                r#"<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"/>"#,
+            ),
+            {
+                let ncx = book.raw("toc.ncx").unwrap().to_vec();
+                let ncx =
+                    String::from_utf8_lossy(&ncx).replace(r#"content="x""#, "content=\"caf\u{0}\"");
+                let mut bytes = ncx.into_bytes();
+                let at = bytes.iter().position(|&b| b == 0).unwrap();
+                bytes[at] = 0xe9;
+                with_entry(&book, "toc.ncx", &bytes)
+            },
+            with_opf(
+                &book,
+                r#"<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>t</dc:title><dc:language>en</dc:language></metadata>"#,
+                r#"<metadata><title xmlns="http://purl.org/dc/elements/1.1/">t</title><language xmlns="http://purl.org/dc/elements/1.1/">en</language></metadata>"#,
+            ),
+        ] {
+            assert!(draws(&ws, MISSING_IDENTIFIER));
+            assert!(fixes_named(&ws, "fix.package_identifier_from_ncx").is_empty());
+        }
+    }
+
+    // ---- fix.css2_invalid_value ------------------------------------------
+
+    #[test]
+    fn a_value_no_css_level_has_is_deleted_on_a_yes() {
+        let css = "@font-face {\n    font-family: \"A\";\n    font-style: Bold;\n    src: url(a.ttf)\n}\n@page { text-indent: left }\n@media print { p { text-align: align-left; color: red } }\nh1 { font-size: normal; font-weight: bold }";
+        let ws = css2_book(css.as_bytes());
+        let fixes = css2_invalid_value(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].tier, Tier::ConfirmNeeded);
+        assert_eq!(
+            fixes[0].preview[0].note,
+            "font-style: Bold; → (deleted), and 3 more like it"
+        );
+        css2_applied(
+            ws,
+            fixes,
+            "@font-face {\n    font-family: \"A\";\n    src: url(a.ttf)\n}\n@page { }\n@media print { p { color: red } }\nh1 { font-weight: bold }",
+        );
+    }
+
+    /// Not taken: a value a later CSS level has, a unitless number, a value
+    /// with a comment, and a keyword the table lists for another property.
+    #[test]
+    fn a_value_some_css_level_has_is_left() {
+        for css in [
+            "p { white-space: pre-wrap }",
+            "p { text-align: start }",
+            "img { width: 150 }",
+            "p { font-weight: normal }",
+        ] {
+            let ws = css2_book(css.as_bytes());
+            let fixes = css2_invalid_value(&ws.detect().unwrap(), &ws);
+            let deleted: Vec<String> = fixes.iter().map(|f| f.preview[0].note.clone()).collect();
+            assert!(
+                deleted.iter().all(|n| !n.contains("pre-wrap")
+                    && !n.contains("start")
+                    && !n.contains("150")
+                    && !n.contains("font-weight")),
+                "{css}: {deleted:?}"
+            );
+        }
+    }
+
+    /// A rule nested in a style rule is not CSS2 and draws no value finding:
+    /// its declaration stays even where the same one outside it goes.
+    #[test]
+    fn an_invalid_value_in_a_rule_nested_in_a_style_rule_is_left() {
+        let ws = css2_book(b"q { font-style: bold }\np { color: red; span { font-style: bold } }");
+        let fixes = css2_invalid_value(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        let mut ws = ws;
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        assert_eq!(
+            ws.get_text("s.css").unwrap(),
+            "q { }\np { color: red; span { font-style: bold } }"
+        );
+    }
+
+    /// A style sheet that does not decode losslessly is declined.
+    #[test]
+    fn an_invalid_value_is_left_in_a_sheet_that_does_not_round_trip() {
+        let ws = css2_book(b"p { font-style: bold }\nq { content: 'caf\xe9' }");
+        assert!(draws(&ws, CSS2_VALUE_RULE));
+        assert!(css2_invalid_value(&ws.detect().unwrap(), &ws).is_empty());
     }
 }

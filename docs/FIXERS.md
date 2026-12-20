@@ -104,6 +104,9 @@ grows one carefully-argued entry at a time.
 | `SPEC-016` | `ncx.uid.missing` | AutoSafe | An EPUB 2 NCX `<head>` has no `dtb:uid` meta, nor any meta holding the package's unique identifier | [Add `<meta name="dtb:uid">` with the package's unique identifier](#spec-016--an-ncx-with-no-dtbuid-epub-2) |
 | `RSC-026` | `ocf.rootfile.path_absolute` | AutoSafe | A `container.xml` `rootfile` `full-path` starts with `/` | [Drop the leading `/`; the path names the same file](#rsc-026--a-rootfile-full-path-that-starts-with-) |
 | `SPEC-012` | `css.css2.font_face_descriptor` (`panose-1`) | ConfirmNeeded | An EPUB 2 `@font-face` has a `panose-1` descriptor, which OPS 2.0.1 does not allow | [Delete the descriptor](#spec-012--a-panose-1-descriptor-in-font-face-epub-2) |
+| `RSC-005` | `opf.package.schema_violation` (`incomplete_content`, `params` = `["guide", "reference"]`) | AutoSafe | An EPUB 2 `<guide>` with no `<reference>` in it | [Delete the empty guide](#rsc-005--an-empty-guide-epub-2) |
+| `CSS-008` | `css.css2.value` (a value no CSS level has) | ConfirmNeeded | `font-style: bold`, `text-align: align-left`, `font-size: normal`, `text-indent: left`: one keyword no CSS level defines for that property, so every reader drops the declaration | [Delete the declaration](#css-008--a-declaration-every-reader-drops-epub-2) |
+| `RSC-005` / `OPF-030` | `opf.metadata.missing_identifier` | ConfirmNeeded | The package has no `<dc:identifier>` at all, and its NCX `dtb:uid` holds one | [Add the identifier the NCX holds, under the declared id](#rsc-005--a-package-with-no-dcidentifier-whose-ncx-holds-one) |
 
 **A note on files that are not UTF-8.** A fixer reads a markup file as UTF-8
 through `Workspace::get_text`. Each byte that is not UTF-8 is read as one private
@@ -5637,3 +5640,117 @@ its finding, and no other count, plan or outcome moves. 7 shelf books and the
 3 sets end valid: the 7 books that 0.59.0's repair had left valid. Declined:
 one book with an empty package identifier, and `font-stretch` in another. No
 reader opened them.
+
+---
+
+## RSC-005 — an empty `<guide>` (EPUB 2)
+
+> **Written spec-first on 2026-12-20**, before the code. Baris, 2026-12-20:
+> approved.
+
+**Finding.** `RSC-005` / `opf.package.schema_violation`, kind
+`incomplete_content`, `params` = `["guide", "reference"]`: OPF 2.0.1's grammar
+requires one or more `<reference>` in a `<guide>`. On the shelf (2026-12-20)
+five books, two of which have no other error after repair.
+
+**Fix** (`fix.guide_empty`, AutoSafe). Delete the `<guide>` element, with the
+whitespace before it.
+
+**Why it's safe.** The guide is optional and this one names nothing, so no
+reading system can take anything from it. `fix.guide_dangling_reference`
+already deletes a guide it empties; this is the same deletion for a guide that
+came empty.
+
+**When it declines.** The guide holds anything but XML whitespace (an
+element, text or a comment); there is not exactly one `<guide>` in the
+package; the package does not parse.
+
+---
+
+## CSS-008 — a declaration every reader drops (EPUB 2)
+
+> **Written spec-first on 2026-12-20**, before the code. Baris, 2026-12-20:
+> approved, ConfirmNeeded, certain values only. The first deletion under the
+> CSS-deletion research of 2026-10-22: CSS Syntax 3 § 5.4 and CSS Cascade
+> ignore a declaration whose value does not match its property's grammar.
+
+**Finding.** `CSS-008` / `css.css2.value`, **error**, EPUB 2, `params` =
+`[property, value, context?]`. On the shelf (2026-12-20): `font-style: bold`
+in 48 books (mostly in `@font-face`), `text-align: align-left` in 10,
+`font-size: normal` in 7, `text-indent: left` in 1.
+
+**Fix** (`fix.css2_invalid_value`, ConfirmNeeded). Delete each declaration of
+the file whose property and value a finding names and whose value is one
+keyword in this table, as `fix.css2_font_face_panose` deletes a line. One
+proposal per file.
+
+| property | taken | why no CSS level has it |
+| --- | --- | --- |
+| `font-style` | `bold`, `bolder`, `lighter` | CSS2 and Fonts 4: `normal \| italic \| oblique [<angle>]`; the `@font-face` descriptor adds `auto` |
+| `text-align` | `align-left`, `align-right`, `align-center`, `align-justify` | Text 3/4: `start`, `end`, `left`, `right`, `center`, `justify`, `match-parent`, `justify-all`, a string |
+| `font-size` | `normal` | Fonts 4: an absolute or relative size, a length-percentage, `math` |
+| `text-indent` | `left`, `right`, `center` | Text 3: a length-percentage with `hanging` and `each-line` |
+
+A keyword is matched in any case. Taken in style rules, in `@font-face` and
+in `@page`, and in rules nested in an at-rule.
+
+**Why it's safe.** A reader parses the declaration, finds that the value does
+not match the grammar of the property (or descriptor), and drops it, as if it
+were not there (CSS Syntax 3 § 5.4.4, CSS Cascade 4 § 4, CSS2 § 4.2). The
+rest of the rule, and the cascade, are what they were.
+
+**Why it needs a yes.** It deletes CSS, and a reader that does not follow CSS
+might read `font-style: bold` as bold. We know of none.
+
+**Not taken.** A value some CSS level has (`white-space: pre-wrap`,
+`display: inline-block`, `text-align: start`): an EPUB 2 reader may honour it.
+A unitless number (`width: 150`): no single correct repair (Baris,
+2026-11-04). A shorthand (`font: normal normal 0.8em`): its grammar is not
+this table's.
+
+**When it declines.** The file does not decode losslessly. A rule nested in a
+style rule is not CSS2, draws no value finding and is not read. At apply, the
+declarations are found again in the text as it is then.
+
+---
+
+## RSC-005 — a package with no `<dc:identifier>`, whose NCX holds one
+
+> **Written spec-first on 2026-12-20**, before the code. Baris, 2026-12-20:
+> approved. Reverses one decline of `fix.package_identifier` for this shape
+> only: the value is not generated, it is the book's own, written by its
+> producer in the NCX.
+
+**Finding.** `RSC-005` / `opf.metadata.missing_identifier` (OPF 2.0.1 § 2.2.10,
+EPUB 3.3 § 5.5.3.2: `dc:identifier` is required), usually with `OPF-030`
+(`unique-identifier` names nothing). On the shelf (2026-12-20) seven books,
+five of them with a `dtb:uid` in the NCX.
+
+**Fix** (`fix.package_identifier_from_ncx`, ConfirmNeeded). Insert
+`<dc:identifier id="X">V</dc:identifier>` as the first child of `<metadata>`,
+where `X` is the package's `unique-identifier` and `V` the NCX `dtb:uid`,
+trimmed of XML whitespace. The element takes the prefix the package binds to
+the Dublin Core namespace and the indentation of the metadata's first child.
+
+**Why it invents nothing.** OPF 2.0.1 § 2.4.2 and NCX-001 require the NCX
+`dtb:uid` to be the package's unique identifier: the producer wrote the value,
+and the package named its id; the repair puts the one under the other. Both
+OPF-030 and the missing identifier go.
+
+**When it declines.** The package has no `unique-identifier`, or it is not an
+NCName; the book has no NCX, more than one distinct `dtb:uid` value across
+its NCX files, or an empty one; the value holds a byte that is not UTF-8;
+`<metadata>` has no child element, or no prefix is bound to the Dublin Core
+namespace on it or the package; the package does not parse.
+
+**Tests and measurement (the three fixers above, 2026-12-20).** Each guard is
+mutated, and every mutation fails a test; a comment check that could never
+fire on a one-keyword value was deleted. Measured on 1,513 books (452 shelf
+books and epub-test-books v0.16.0), every fix approved, with epubveri 0.61.0,
+against `08aba3a`. 63 books change; 66 fixes, all applied, none reverted:
+`fix.css2_invalid_value` 52 in 50 shelf books, `fix.guide_empty` 5 shelf books
+and 1 set, `fix.package_identifier_from_ncx` 7 shelf books and 1 set. Findings
+that go: 68 `css.css2.value`, 8 `opf.metadata.missing_identifier`, 8 OPF-030,
+6 `opf.package.schema_violation`; no count rises and no other plan or outcome
+moves. 27 shelf books and 2 sets end valid. No reader opened them.
+

@@ -30,11 +30,20 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 - `fix.css2_font_face_panose` (ConfirmNeeded): deletes `panose-1` from
   `@font-face` in an EPUB 2 style sheet (SPEC-012,
   `css.css2.font_face_descriptor`). No other descriptor is taken.
+- `fix.guide_empty` (AutoSafe): deletes an EPUB 2 `<guide>` with no
+  `<reference>` in it (RSC-005, `opf.package.schema_violation`).
+- `fix.css2_invalid_value` (ConfirmNeeded): deletes a declaration whose value
+  no CSS level has, so every reader drops it already: `font-style: bold`,
+  `text-align: align-left`, `font-size: normal`, `text-indent: left` and their
+  kin (CSS-008, `css.css2.value`).
+- `fix.package_identifier_from_ncx` (ConfirmNeeded): a package with no
+  `<dc:identifier>` (RSC-005, `opf.metadata.missing_identifier`) gets the one
+  its NCX `dtb:uid` holds, under the id the package names.
 
-On the shelf and epub-test-books v0.16.0 (2026-12-20), the three fixes clear
-their finding in 15 books, none reverted, and nothing else changes; 7 shelf
-books that 0.53.0 made valid but epubveri 0.61.0 no longer passes end valid
-again.
+On the shelf and epub-test-books v0.16.0 (2026-12-20), the six new fixes
+change 78 books, none reverted, and no other finding rises. The 7 shelf books
+that 0.53.0 made valid but epubveri 0.61.0 no longer passes end valid again,
+and 27 more end valid.
 
 ## [0.53.0] - 2026-12-18
 
