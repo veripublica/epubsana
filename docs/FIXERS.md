@@ -223,6 +223,12 @@ An attribute value is found by scanning the document's tags (quotes respected;
 comments, processing instructions, CDATA and the DOCTYPE skipped). If a tag
 cannot be bounded, the file is declined.
 
+**Comments, processing instructions and CDATA are left as written (fixed
+2026-12-20).** None of them holds a reference: a `&nbsp` there is the text
+`&nbsp`, and a CDATA section is shown as written. Until 0.53.0 the scan
+rewrote an occurrence there too whenever the same name was reported in the
+file's text, so `<![CDATA[&copy 2020]]>` came out as `©`.
+
 **Why it's safe.** For a mapped entity, the character is exactly what the reference
 denotes — the same content-preserving substitution as the undeclared case, and it
 removes the malformed reference outright. For a predefined entity, inserting the

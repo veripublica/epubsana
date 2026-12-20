@@ -45,6 +45,13 @@ change 78 books, none reverted, and no other finding rises. The 7 shelf books
 that 0.53.0 made valid but epubveri 0.61.0 no longer passes end valid again,
 and 27 more end valid.
 
+### Fixed
+
+- `fix.entity_missing_semicolon` no longer rewrites a name inside a comment,
+  a processing instruction or a CDATA section, where it is text, not a
+  reference. Before, `<![CDATA[&copy 2020]]>` became `©` whenever `&copy`
+  was also reported in the file's text.
+
 ## [0.53.0] - 2026-12-18
 
 ### Changed

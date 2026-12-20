@@ -442,11 +442,12 @@ const LEGACY_NO_SEMICOLON: [&str; 106] = [
 /// name not followed by `=`, the characters as written (`&amp;name`) otherwise;
 /// `href="?id=7&lang=en"` keeps its link. `None` if a tag cannot be bounded.
 fn plan_missing_semicolons(text: &str, names: &[&str]) -> Option<Vec<MetaEdit>> {
-    let values = attribute_value_ranges(text)?;
-    let in_value = |i: usize| {
-        let k = values.partition_point(|v| v.end <= i);
-        values.get(k).is_some_and(|v| v.contains(&i))
+    let (values, literal) = markup_ranges(text)?;
+    let within = |ranges: &[Range<usize>], i: usize| {
+        let k = ranges.partition_point(|v| v.end <= i);
+        ranges.get(k).is_some_and(|v| v.contains(&i))
     };
+    let in_value = |i: usize| within(&values, i);
     let mut edits = Vec::new();
     for &name in names {
         let Some(repl) = missing_semicolon_replacement(name) else {
@@ -455,7 +456,12 @@ fn plan_missing_semicolons(text: &str, names: &[&str]) -> Option<Vec<MetaEdit>> 
         let needle = format!("&{name}");
         for (i, _) in text.match_indices(&needle) {
             let next = text[i + needle.len()..].chars().next();
-            if next == Some(';') || next.is_some_and(|c| c.is_ascii_alphanumeric()) {
+            // A comment, a PI or a CDATA section holds no reference: the
+            // characters are the text.
+            if next == Some(';')
+                || next.is_some_and(|c| c.is_ascii_alphanumeric())
+                || within(&literal, i)
+            {
                 continue;
             }
             let as_written =
@@ -474,23 +480,28 @@ fn plan_missing_semicolons(text: &str, names: &[&str]) -> Option<Vec<MetaEdit>> 
 }
 
 /// The byte ranges of the quoted attribute values of every start tag in
-/// `text`, a markup document that need not be well-formed, in document order.
-/// Comments, processing instructions and CDATA sections are skipped; any other
-/// `<` not followed by a name start (an end tag, the DOCTYPE, a bare `<` in
-/// text) opens no attribute. `None` if a tag cannot be bounded.
-fn attribute_value_ranges(text: &str) -> Option<Vec<Range<usize>>> {
+/// `text`, a markup document that need not be well-formed, and of its
+/// comments, processing instructions and CDATA sections, each in document
+/// order. Any other `<` not followed by a name start (an end tag, the
+/// DOCTYPE, a bare `<` in text) opens no attribute. `None` if a tag, a
+/// comment, a PI or a CDATA section cannot be bounded.
+type MarkupRanges = (Vec<Range<usize>>, Vec<Range<usize>>);
+fn markup_ranges(text: &str) -> Option<MarkupRanges> {
     let mut out = Vec::new();
+    let mut literal = Vec::new();
     let mut at = 0;
     while let Some(p) = text[at..].find('<') {
         at += p;
         let rest = &text[at..];
         let until = |end: &str| rest.find(end).map(|p| p + end.len());
-        if rest.starts_with("<!--") {
-            at += until("-->")?;
-        } else if rest.starts_with("<?") {
-            at += until("?>")?;
-        } else if rest.starts_with("<![CDATA[") {
-            at += until("]]>")?;
+        if let Some(close) = [("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>")]
+            .iter()
+            .find(|(open, _)| rest.starts_with(open))
+            .map(|(_, close)| close)
+        {
+            let len = until(close)?;
+            literal.push(at..at + len);
+            at += len;
         } else if rest[1..].starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | ':')) {
             let len = start_tag_len(rest)?;
             for (_, v) in tag_values(&rest[..len])? {
@@ -501,7 +512,7 @@ fn attribute_value_ranges(text: &str) -> Option<Vec<Range<usize>>> {
             at += 1;
         }
     }
-    Some(out)
+    Some((out, literal))
 }
 
 /// `RSC-016` / `htm.entity.missing_semicolon`: a named entity reference lacking
@@ -25509,14 +25520,34 @@ mod tests {
             semi(r#"<img alt="a &apos b"/>"#, "apos"),
             r#"<img alt="a &amp;apos b"/>"#
         );
-        // `>` in a value does not end the tag; what looks like a tag in a
-        // comment, a PI or CDATA holds no attribute; a bare `<` is text.
+        // `>` in a value does not end the tag; a comment, a PI or CDATA
+        // holds no attribute and no reference, so its `&lang` stays; a bare
+        // `<` is text.
         let doc = r#"<!DOCTYPE html [ <!ENTITY e "x"> ]><?pi <b c="&lang"?><!-- <b c="&lang"> --><![CDATA[<b c="&lang">]]><p a="x>y&lang">1 < 2 &lang</p>"#;
         assert_eq!(
             semi(doc, "lang"),
             doc.replace("y&lang", "y&amp;lang")
-                .replace("&lang", "\u{2329}")
+                .replace("2 &lang", "2 \u{2329}")
         );
+    }
+
+    /// Through the detector: the `&nbsp` in text is the finding and goes;
+    /// the ones in CDATA and in a comment are text and stay, and the book
+    /// reads as one written that way.
+    #[test]
+    fn missing_semicolon_leaves_cdata_and_comments_as_written() {
+        let body = |p: &str| {
+            format!("<body><p>a{p} b</p><p><![CDATA[x &nbsp y]]></p><!-- &nbsp --></body>")
+        };
+        let mut ws = br_book(b"p { margin: 0 }", "", &body("&nbsp"), &[]);
+        let fixes = entity_missing_semicolon(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        let expected = br_book(b"p { margin: 0 }", "", &body("\u{a0}"), &[]);
+        assert_eq!(ws.get_text("c.xhtml"), expected.get_text("c.xhtml"));
+        assert_eq!(finding_keys(&ws), finding_keys(&expected));
     }
 
     /// An attribute the scan cannot bound declines the file.
