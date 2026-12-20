@@ -12,3 +12,10 @@ epub-3.3/resources/sec-xml-constraints/xml-windows-1252/xml-windows-1252.epub	U+
 epub-2.0.1/package/Section2.4.2/ncx-uid-mismatch/ncx-uid-mismatch.epub	U+0034	attribute values: the NCX dtb:uid takes the package's unique identifier, which holds a `4`; v0.14.0, 0.53.0
 epub-3.3/package/sec-item-resource-properties/property-switch-missing/property-switch-missing.epub	U+0020	attribute values: `properties="mathml"` becomes `"mathml switch"`; v0.14.0, 0.53.0
 epub-3.3/resources/sec-xml-constraints/href-entity-no-semicolon/href-entity-no-semicolon.epub	U+003B	attribute values: the bare `&lang=` in the href becomes `&amp;lang=` (epubsana#11); v0.14.0, 0.53.0
+epub-2.0.1/ops/Section1.4.1.2/title-entity-legacy-no-semicolon/title-entity-legacy-no-semicolon.epub	U+00A9	attribute values: `title="&copy 2020"` becomes `© 2020`, as HTML reads a legacy name with no `;` there (epubsana#11); v0.16.0, 0.54.0
+epub-3.3/resources/sec-xml-constraints/title-entity-legacy-no-semicolon/title-entity-legacy-no-semicolon.epub	U+00A9	attribute values: `title="&copy 2020"` becomes `© 2020`, as HTML reads a legacy name with no `;` there (epubsana#11); v0.16.0, 0.54.0
+epub-3.3/resources/sec-xml-constraints/href-entity-legacy-before-equals/href-entity-legacy-before-equals.epub	U+003B	attribute values: `?a=1&copy=2` becomes `&amp;copy=2`, the link HTML reads before `=` (epubsana#11); v0.16.0, 0.54.0
+epub-2.0.1/package/Section1.4.1.2/jpeg-declared-png/jpeg-declared-png.epub	U+006A	attribute values: fix.image_media_type declares `image/jpeg`, the type the file's bytes hold; v0.16.0, 0.54.0
+epub-3.3/package/sec-item-elem/jpeg-declared-png/jpeg-declared-png.epub	U+006A	attribute values: fix.image_media_type declares `image/jpeg`, the type the file's bytes hold; v0.16.0, 0.54.0
+epub-2.0.1/package/Section2.4.2/ncx-no-uid/ncx-no-uid.epub	U+0034	attribute values: fix.ncx_dtb_uid_missing adds a dtb:uid holding the package's unique identifier, which holds a `4`; v0.16.0, 0.54.0
+epub-3.3/package/sec-item-elem/legacy-ncx-uid-mismatch/legacy-ncx-uid-mismatch.epub	U+0034	attribute values: the NCX dtb:uid takes the package's unique identifier, which holds a `4`; v0.16.0, 0.54.0
