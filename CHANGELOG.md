@@ -8,6 +8,34 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## [Unreleased]
+
+### Changed
+
+- epubveri 0.61.0 is the floor (and styloria 0.26.0, zip 9.10.0). It brings
+  new findings, most of them EPUB 2 rules from OPF and OPS 2.0.1
+  (SPEC-010 to SPEC-017), and reports a CSS2 `@font-face` descriptor outside
+  OPS's list as an error. On the shelf and on epub-test-books v0.16.0, plan,
+  outcomes and repaired bytes are unchanged; only findings move.
+
+### Added
+
+- `fix.ncx_dtb_uid_missing` (AutoSafe): an EPUB 2 NCX whose `<head>` has no
+  `dtb:uid` meta (SPEC-016, `ncx.uid.missing`) gets one holding the package's
+  unique identifier. Existing metas stay, a `name="uid"` meta with another
+  value included. Declined when the package identifier is empty.
+- `fix.rootfile_path_absolute` (AutoSafe): a `container.xml` rootfile
+  `full-path` starting with `/` (RSC-026, `ocf.rootfile.path_absolute`) loses
+  that `/`, which names the same file.
+- `fix.css2_font_face_panose` (ConfirmNeeded): deletes `panose-1` from
+  `@font-face` in an EPUB 2 style sheet (SPEC-012,
+  `css.css2.font_face_descriptor`). No other descriptor is taken.
+
+On the shelf and epub-test-books v0.16.0 (2026-12-20), the three fixes clear
+their finding in 15 books, none reverted, and nothing else changes; 7 shelf
+books that 0.53.0 made valid but epubveri 0.61.0 no longer passes end valid
+again.
+
 ## [0.53.0] - 2026-12-18
 
 ### Changed

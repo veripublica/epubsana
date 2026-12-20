@@ -555,19 +555,24 @@ members = ["epubsana-wasm"]
 # `entity_reference`, `<?xml?>`-target PIs as `syntax`); no fixer reads either
 # kind. On 452 shelf books and epub-test-books v0.14.0, census, plan and
 # outcome identical to 0.58.0 apart from our own #11 fix.
+# 0.61.0 (2026-12-20, R19 round 2026-12-20; styloria 0.26.0, zip 9.10.0): 16
+# new keys, mostly EPUB 2 SPEC-010 to SPEC-017 from epub-test-books sets, and
+# the EPUB 2 `@font-face` descriptor moved from ADV-002 to SPEC-012; no fixer
+# read the moved key. On 452 shelf books and epub-test-books v0.16.0 (1,513
+# books), plan, outcome and repaired bytes identical to 0.59.0; only counts move.
 #
 # For local co-development of epubveri, add an uncommitted override:
 #   [patch.crates-io] epubveri = { path = "../epubveri" }
-epubveri = "0.59.0"
+epubveri = "0.61.0"
 # CSS, located: the family's own parser, taken directly as a peer (Baris,
 # 2026-10-18; epubveri will not re-export it). Two conditions. **One styloria
-# in the lock**: the requirement is epubveri's own (`0.25`), so the text we
+# in the lock**: the requirement is epubveri's own (`0.26`), so the text we
 # parse is the text it parsed, and `scripts/preflight.sh` fails on any
 # duplicate in `cargo tree -d`. **styloria locates, it never decides**: which
 # url is missing or which id is invalid is still epubveri's finding; styloria
 # only says where a rule is, which selectors name an id, and how to decode and
 # re-encode a stylesheet byte for byte. None of its types is in our public API.
-styloria = "0.25"
+styloria = "0.26"
 # Pure-Rust only (no C deps), same philosophy as epubveri: zip's "deflate"
 # feature uses zlib-rs (Rust); bzip2/zstd (C) stay disabled.
 # Aligned to epubveri's zip — the family shares one zip version because

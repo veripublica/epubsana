@@ -84,12 +84,14 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(ncx_play_order(report, ws));
     fixes.extend(ncx_navpoint_ids(report, ws));
     fixes.extend(fixed_version_attributes(report, ws));
+    fixes.extend(rootfile_path_absolute(report, ws));
     fixes.extend(spine_toc(report, ws));
     fixes.extend(reserved_manifest_items(report, ws));
     fixes.extend(modified_utc_designator(report, ws));
     fixes.extend(language_tag_separator(report, ws));
     fixes.extend(content_type_meta(report, ws));
     fixes.extend(ncx_dtb_uid(report, ws));
+    fixes.extend(ncx_dtb_uid_missing(report, ws));
     fixes.extend(manifest_href_spaces(report, ws));
     fixes.extend(ncx_content_src_spaces(report, ws));
     fixes.extend(content_url_spaces(report, ws));
@@ -145,6 +147,7 @@ pub fn plan(report: &Report, ws: &Workspace, _goal: Goal) -> Vec<ProposedFix> {
     fixes.extend(css2_pseudo_element(report, ws));
     fixes.extend(css2_charset_quotes(report, ws));
     fixes.extend(css2_unused_namespace(report, ws));
+    fixes.extend(css2_font_face_panose(report, ws));
     fixes.extend(css_missing_image(report, ws));
     fixes.extend(css_direction_ltr(report, ws));
     fixes.extend(navdoc_empty_navs(report, ws));
@@ -197,6 +200,7 @@ pub fn handled_rules() -> &'static [&'static str] {
         "content.malformed_xml",
         "css.charset.not_utf8_or_utf16",
         "css.css2.at_rule_prelude",
+        "css.css2.font_face_descriptor",
         "css.css2.namespace",
         "css.css2.selector",
         "css.css2.value",
@@ -225,6 +229,7 @@ pub fn handled_rules() -> &'static [&'static str] {
         "ncx.play_order.target_mismatch",
         // One shape inside it: a `navPoint` with no `id`.
         "ncx.schema_violation",
+        "ncx.uid.missing",
         "ncx.uid.package_identifier_mismatch",
         "ocf.container.empty_directory",
         "ocf.container.schema_violation",
@@ -233,6 +238,7 @@ pub fn handled_rules() -> &'static [&'static str] {
         "ocf.mimetype.not_first_entry",
         "ocf.mimetype.not_stored_uncompressed",
         "ocf.mimetype.wrong_content",
+        "ocf.rootfile.path_absolute",
         "opf.content_document.dangling_fragment",
         "opf.content_document.duplicate_id",
         "opf.content_document.empty_title",
@@ -2056,6 +2062,172 @@ fn set_content_attr(element: &str, value: &str) -> Option<String> {
         value,
         &element[vend..]
     ))
+}
+
+/// [`ncx_dtb_uid_missing`]'s rule (`SPEC-016`).
+const NCX_UID_MISSING: &str = "ncx.uid.missing";
+
+/// `SPEC-016` (EPUB 2): the NCX `<head>` has no `dtb:uid` meta, nor any meta
+/// holding the package's unique identifier. The fix adds
+/// `<meta name="dtb:uid" content="…"/>` as the head's first child, with the
+/// identifier [`ncx_dtb_uid`] writes; every existing meta stays. AutoSafe: it
+/// only adds (`docs/FIXERS.md`).
+fn ncx_dtb_uid_missing(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let files: BTreeSet<String> = report
+        .messages
+        .iter()
+        .filter(|m| m.rule == Some(NCX_UID_MISSING))
+        .filter_map(|m| m.location.clone())
+        .collect();
+    let mut fixes = Vec::new();
+    for file in files {
+        let Some((_, uid)) = dtb_uid_insertion(ws, &file) else {
+            continue;
+        };
+        let file_for_apply = file.clone();
+        fixes.push(ProposedFix {
+            fix_id: "fix.ncx_dtb_uid_missing",
+            addresses_id: "SPEC-016".to_string(),
+            addresses_rule: Some(NCX_UID_MISSING),
+            addresses_severity: addressed_severity(report, "SPEC-016", Some(NCX_UID_MISSING)),
+            tier: Tier::AutoSafe,
+            title: format!("Add the NCX dtb:uid in {file}"),
+            rationale: "OPF 2.0.1 requires the NCX to carry the package's unique identifier \
+                 in a meta of its head, and this one has none. A `dtb:uid` meta holding that \
+                 exact identifier (the `dc:identifier` the OPF `unique-identifier` points at) is \
+                 added; every meta already there stays. Declined when the package identifier \
+                 can't be resolved, so this never guesses."
+                .to_string(),
+            preview: vec![Change {
+                path: file.clone(),
+                note: format!("add <meta name=\"dtb:uid\" content=\"{uid}\"/>"),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some((edit, _)) = dtb_uid_insertion(ws, &file_for_apply)
+                    && let Some(text) = ws.get_text(&file_for_apply)
+                {
+                    ws.set_text(&file_for_apply, apply_edits(&text, vec![edit]));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// The insertion of a `dtb:uid` meta before the first child element of the
+/// NCX `<head>`, and the identifier it carries. `None` (decline) when the
+/// package identifier can't be resolved or holds a byte that is not UTF-8,
+/// or the NCX does not parse or has no `<head>` or an empty one. A head with
+/// a `dtb:uid` or `dtb:id` meta draws no finding.
+fn dtb_uid_insertion(ws: &Workspace, file: &str) -> Option<(MetaEdit, String)> {
+    let uid = package_unique_id(ws)?;
+    if crate::workspace::has_stray_bytes(&uid) {
+        return None; // readable only in the file it is in
+    }
+    let text = ws.get_text(file)?;
+    let doc = parse_xml(&text)?;
+    let head = doc
+        .root_element()
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "head")?;
+    let first = head.children().find(|n| n.is_element())?;
+    let at = first.range().start;
+    let before = &text[..at];
+    let indent = &before[before.trim_end_matches(is_xml_space).len()..];
+    let qname: String = text[head.range().start + 1..]
+        .chars()
+        .take_while(|&c| !is_xml_space(c) && c != '>' && c != '/')
+        .collect();
+    let prefix = qname.rfind(':').map_or("", |i| &qname[..=i]);
+    let value = escape_xml_attr(&uid)
+        .replace('\t', "&#9;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;");
+    Some((
+        MetaEdit {
+            range: at..at,
+            replacement: format!(r#"<{prefix}meta name="dtb:uid" content="{value}"/>{indent}"#),
+        },
+        uid,
+    ))
+}
+
+/// [`rootfile_path_absolute`]'s rule (`RSC-026`).
+const ROOTFILE_PATH_ABSOLUTE: &str = "ocf.rootfile.path_absolute";
+
+/// `RSC-026`: a `container.xml` rootfile `full-path` that starts with `/`.
+/// The fix deletes that one `/`: against the container root URL both
+/// spellings name the same file. AutoSafe (`docs/FIXERS.md`).
+fn rootfile_path_absolute(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let paths: BTreeSet<String> = report
+        .messages
+        .iter()
+        .filter(|m| m.rule == Some(ROOTFILE_PATH_ABSOLUTE))
+        .filter_map(|m| m.params.first().cloned())
+        .collect();
+    let mut fixes = Vec::new();
+    for path in paths {
+        if rootfile_slash_at(ws, &path).is_none() {
+            continue;
+        }
+        let path_for_apply = path.clone();
+        fixes.push(ProposedFix {
+            fix_id: "fix.rootfile_path_absolute",
+            addresses_id: "RSC-026".to_string(),
+            addresses_rule: Some(ROOTFILE_PATH_ABSOLUTE),
+            addresses_severity: addressed_severity(report, "RSC-026", Some(ROOTFILE_PATH_ABSOLUTE)),
+            tier: Tier::AutoSafe,
+            title: format!("Make the rootfile path {path} relative to the container root"),
+            rationale: "A rootfile `full-path` is a path relative to the container root and \
+                 must not start with `/`. Read against the container root, the path with and \
+                 without the `/` names the same package document, which the book holds; only \
+                 that `/` is deleted."
+                .to_string(),
+            preview: vec![Change {
+                path: CONTAINER_XML.to_string(),
+                note: format!("full-path=\"{path}\" → full-path=\"{}\"", &path[1..]),
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                if let Some(at) = rootfile_slash_at(ws, &path_for_apply)
+                    && let Some(text) = ws.get_text(CONTAINER_XML)
+                {
+                    let edit = MetaEdit {
+                        range: at..at + 1,
+                        replacement: String::new(),
+                    };
+                    ws.set_text(CONTAINER_XML, apply_edits(&text, vec![edit]));
+                }
+            }),
+        });
+    }
+    fixes
+}
+
+/// The OCF container document.
+const CONTAINER_XML: &str = "META-INF/container.xml";
+
+/// The byte offset of the leading `/` of the one `rootfile` whose
+/// `full-path` is `full_path`. `None` (decline) unless the value starts with
+/// `/`, the path without it is an entry of the container, exactly one
+/// rootfile carries the value, and its `/` is written as itself.
+fn rootfile_slash_at(ws: &Workspace, full_path: &str) -> Option<usize> {
+    // `//host/…` draws no finding (epubveri's `is_root_absolute`), and
+    // `/host/…` is no entry either.
+    let rest = full_path.strip_prefix('/')?;
+    ws.raw(rest)?;
+    let text = ws.get_text(CONTAINER_XML)?;
+    let doc = parse_xml(&text)?;
+    let mut hits = doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "rootfile")
+        .filter_map(|n| {
+            n.attributes()
+                .find(|a| a.name() == "full-path" && a.namespace().is_none())
+        })
+        .filter(|a| a.value() == full_path)
+        .map(|a| a.range_value().start);
+    let at = hits.next()?;
+    (hits.next().is_none() && text[at..].starts_with('/')).then_some(at)
 }
 
 /// `RSC-020` / `opf.manifest_item.unencoded_space_in_href`: a manifest `item`
@@ -10851,6 +11023,146 @@ fn css2_pseudo_element(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
 /// ([`CSS2_UNUSED_NAMESPACE`]).
 fn css2_unused_namespace(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
     departure_fixes(report, ws, &CSS2_UNUSED_NAMESPACE)
+}
+
+/// [`css2_font_face_panose`]'s rule (`SPEC-012`).
+const FONT_FACE_DESCRIPTOR_RULE: &str = "css.css2.font_face_descriptor";
+
+/// `SPEC-012` (EPUB 2) on `panose-1`: a CSS2 font-matching hint in
+/// `@font-face` that OPS 2.0.1 § 3.4 does not allow. Every `panose-1` in
+/// every `@font-face` of the file is deleted. ConfirmNeeded: it deletes CSS
+/// (Baris, 2026-12-20). No other descriptor is taken (`docs/FIXERS.md`).
+fn css2_font_face_panose(report: &Report, ws: &Workspace) -> Vec<ProposedFix> {
+    let mut fixes = Vec::new();
+    // No match on `params`: the walk below is epubveri's (`@font-face` at
+    // the top or in at-rules, not in a `@font-face` or a style rule), so
+    // every `panose-1` it finds is one the file's findings name.
+    for file in css2_facts(report, FONT_FACE_DESCRIPTOR_RULE).into_keys() {
+        if !ws.text_round_trips(file) {
+            continue;
+        }
+        let Some(text) = ws.get_text(file) else {
+            continue;
+        };
+        let Some(edits) = panose_deletions(file, &text) else {
+            continue;
+        };
+        let n = edits.len();
+        let first = text[edits[0].range.clone()].trim();
+        let note = format!("{first} → (deleted)");
+        let file_for_apply = file.to_string();
+        fixes.push(ProposedFix {
+            fix_id: "fix.css2_font_face_panose",
+            addresses_id: "SPEC-012".to_string(),
+            addresses_rule: Some(FONT_FACE_DESCRIPTOR_RULE),
+            addresses_severity: addressed_severity(
+                report,
+                "SPEC-012",
+                Some(FONT_FACE_DESCRIPTOR_RULE),
+            ),
+            tier: Tier::ConfirmNeeded,
+            title: format!(
+                "Delete {n} `panose-1` descriptor{} from @font-face in {file}",
+                if n == 1 { "" } else { "s" }
+            ),
+            rationale: "OPS 2.0.1 allows six @font-face descriptors in an EPUB 2 style sheet, \
+                 and `panose-1` is not one. It is a CSS2 hint for matching fonts and draws \
+                 nothing; later CSS dropped it, so readers built on it ignore it already. The \
+                 font's family, style, weight and source stay. It deletes CSS, so it asks first."
+                .to_string(),
+            preview: vec![Change {
+                path: file.to_string(),
+                note: if n == 1 {
+                    note
+                } else {
+                    format!("{note}, and {} more like it", n - 1)
+                },
+            }],
+            apply_fn: Box::new(move |ws: &mut Workspace| {
+                let Some(text) = ws.get_text(&file_for_apply) else {
+                    return;
+                };
+                let Some(edits) = panose_deletions(&file_for_apply, &text) else {
+                    return;
+                };
+                ws.set_text(&file_for_apply, apply_edits(&text, edits));
+            }),
+        });
+    }
+    fixes
+}
+
+/// The deletions of every `panose-1` declaration in an `@font-face` of
+/// `file`, in the file's text, or `None` when there is none.
+fn panose_deletions(file: &str, text: &str) -> Option<Vec<MetaEdit>> {
+    let mut out = Vec::new();
+    for at in css_ranges(file, text) {
+        let css = &text[at.clone()];
+        let (sheet, _) = styloria::parse_stylesheet(css);
+        let mut blocks = Vec::new();
+        font_face_blocks(sheet.rules.iter().map(|r| &r.node).collect(), &mut blocks);
+        let edits: Vec<MetaEdit> = blocks
+            .iter()
+            .flat_map(|b| &b.node)
+            .filter_map(|i| match i {
+                styloria::BlockItem::Declaration(d)
+                    if d.node.name.eq_ignore_ascii_case("panose-1") =>
+                {
+                    Some(MetaEdit {
+                        range: declaration_line(css, d.span.start..d.span.end),
+                        replacement: String::new(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        out.extend(shifted(at.start, edits));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The blocks of every `@font-face` among `rules`, nested in other at-rules
+/// too, in source order.
+fn font_face_blocks<'s, 'a: 's>(
+    rules: Vec<&'s styloria::Rule<'a>>,
+    out: &mut Vec<&'s styloria::Block<'a>>,
+) {
+    for r in rules {
+        let styloria::Rule::At(a) = r else { continue };
+        let Some(block) = &a.block else { continue };
+        if a.name.eq_ignore_ascii_case("font-face") {
+            out.push(block);
+        } else {
+            font_face_blocks(
+                block
+                    .node
+                    .iter()
+                    .filter_map(|i| match i {
+                        styloria::BlockItem::Rule(r) => Some(&r.node),
+                        _ => None,
+                    })
+                    .collect(),
+                out,
+            );
+        }
+    }
+}
+
+/// A declaration's range with its `;`, which spaces may precede: with its
+/// whole line when nothing else stands on it, otherwise with the spaces after
+/// it ([`with_line_end`]).
+fn declaration_line(css: &str, decl: Range<usize>) -> Range<usize> {
+    let gap = css[decl.end..].len() - css[decl.end..].trim_start_matches([' ', '\t']).len();
+    let end = if css[decl.end + gap..].starts_with(';') {
+        decl.end + gap
+    } else {
+        decl.end
+    };
+    let r = with_line_end(css, decl.start..end);
+    let start = css[..r.start].trim_end_matches([' ', '\t']).len();
+    let alone = (start == 0 || css[..start].ends_with('\n'))
+        && (r.end == css.len() || css[..r.end].ends_with('\n'));
+    if alone { start..r.end } else { r }
 }
 
 /// `CSS-008` / `css.stylesheet.unterminated`: a `{` the stylesheet never
@@ -27032,5 +27344,285 @@ mod tests {
         assert_eq!(trimmed_span(10..17, "\n abc \n"), Some(12..15));
         assert_eq!(trimmed_span(0..2, "\u{a0}"), Some(0..2));
         assert_eq!(trimmed_span(0..5, " a\u{a0} "), Some(1..4));
+    }
+
+    // ---- fix.ncx_dtb_uid_missing (SPEC-016) ---------------------------
+
+    /// [`ncx_book`] with the NCX `<head>` written as `head`.
+    fn ncx_head_book(head: &str) -> Workspace {
+        let ws = ncx_book(NCX_ROOT);
+        let ncx = ws
+            .get_text("toc.ncx")
+            .unwrap()
+            .replace(r#"<head><meta name="dtb:uid" content="x"/></head>"#, head);
+        with_entry(&ws, "toc.ncx", ncx.as_bytes())
+    }
+
+    /// `ws` with the package identifier's text written as `id`.
+    fn with_package_id(ws: &Workspace, id: &[u8]) -> Workspace {
+        let opf = ws.raw("content.opf").unwrap().to_vec();
+        let at = opf
+            .windows(17)
+            .position(|w| w == br#"<dc:identifier id"#)
+            .unwrap();
+        let open = at + opf[at..].iter().position(|&b| b == b'>').unwrap() + 1;
+        let close = open + opf[open..].iter().position(|&b| b == b'<').unwrap();
+        let mut out = opf[..open].to_vec();
+        out.extend_from_slice(id);
+        out.extend_from_slice(&opf[close..]);
+        with_entry(ws, "content.opf", &out)
+    }
+
+    /// The `fix.ncx_dtb_uid_missing` proposals of the whole plan.
+    fn uid_missing_plan(ws: &Workspace) -> Vec<ProposedFix> {
+        plan(&ws.detect().unwrap(), ws, crate::Goal::Valid)
+            .into_iter()
+            .filter(|f| f.fix_id == "fix.ncx_dtb_uid_missing")
+            .collect()
+    }
+
+    /// A head holding only `name="uid"` with another GUID (nine shelf books):
+    /// `dtb:uid` is added first, indented like its siblings, the `uid` meta
+    /// stays, and the book is clean.
+    #[test]
+    fn a_missing_dtb_uid_is_added_before_the_other_metas() {
+        let ws = ncx_head_book(
+            "<head>\n    <meta name=\"uid\" content=\"{G}\"/>\n    <meta name=\"dtb:depth\" content=\"1\"/>\n  </head>",
+        );
+        assert!(draws(&ws, NCX_UID_MISSING));
+        let fixes = uid_missing_plan(&ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].tier, Tier::AutoSafe);
+        assert_eq!(fixes[0].addresses_id, "SPEC-016");
+        assert_eq!(
+            fixes[0].preview[0].note,
+            r#"add <meta name="dtb:uid" content="x"/>"#
+        );
+        let mut ws = ws;
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        assert!(ws.get_text("toc.ncx").unwrap().contains(
+            "<head>\n    <meta name=\"dtb:uid\" content=\"x\"/>\n    <meta name=\"uid\" content=\"{G}\"/>\n    <meta name=\"dtb:depth\""
+        ));
+        assert_eq!(finding_keys(&ws), []);
+    }
+
+    /// The identifier is written escaped, so the value read back is the
+    /// package's; a prefixed head gets a prefixed meta.
+    #[test]
+    fn a_dtb_uid_is_escaped_and_takes_the_heads_prefix() {
+        let ws = with_package_id(
+            &ncx_head_book(r#"<head><meta name="dtb:depth" content="1"/></head>"#),
+            b"a&amp;b&lt;c\"d&#9;e",
+        );
+        let mut ws = ws;
+        for f in uid_missing_plan(&ws) {
+            f.apply(&mut ws);
+        }
+        assert!(
+            ws.get_text("toc.ncx")
+                .unwrap()
+                .contains(r#"<meta name="dtb:uid" content="a&amp;b&lt;c&quot;d&#9;e"/>"#)
+        );
+        assert!(!draws(&ws, NCX_UID_MISSING));
+        assert!(!draws(&ws, NCX_UID_MISMATCH));
+
+        let ncx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<n:ncx xmlns:n="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><n:head><n:meta name="dtb:depth" content="1"/></n:head><n:docTitle><n:text>t</n:text></n:docTitle><n:navMap><n:navPoint id="p1" playOrder="1"><n:navLabel><n:text>c</n:text></n:navLabel><n:content src="c.xhtml"/></n:navPoint></n:navMap></n:ncx>"#;
+        let mut ws = with_entry(&ncx_book(NCX_ROOT), "toc.ncx", ncx.as_bytes());
+        assert!(draws(&ws, NCX_UID_MISSING));
+        for f in uid_missing_plan(&ws) {
+            f.apply(&mut ws);
+        }
+        assert!(
+            ws.get_text("toc.ncx")
+                .unwrap()
+                .contains(r#"<n:head><n:meta name="dtb:uid" content="x"/><n:meta"#)
+        );
+        assert!(!draws(&ws, NCX_UID_MISSING));
+    }
+
+    /// Declined: an empty package identifier (one shelf book), one with a
+    /// byte that is not UTF-8, and a head with no child element.
+    #[test]
+    fn a_missing_dtb_uid_is_left_when_there_is_nothing_to_write_or_no_place() {
+        let metas = r#"<head><meta name="dtb:depth" content="1"/></head>"#;
+        for ws in [
+            with_package_id(&ncx_head_book(metas), b""),
+            with_package_id(&ncx_head_book(metas), b"caf\xe9"),
+            ncx_head_book("<head></head>"),
+            ncx_head_book("<head/>"),
+        ] {
+            assert!(draws(&ws, NCX_UID_MISSING));
+            assert!(uid_missing_plan(&ws).is_empty());
+        }
+    }
+
+    // ---- fix.rootfile_path_absolute (RSC-026) -------------------------
+
+    /// [`plain_book`] with `container.xml`'s rootfiles written as `rootfiles`.
+    fn rootfile_book(rootfiles: &str) -> Workspace {
+        let container = format!(
+            r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles>{rootfiles}</rootfiles></container>"#
+        );
+        with_entry(
+            &plain_book(),
+            "META-INF/container.xml",
+            container.as_bytes(),
+        )
+    }
+
+    const OPF_MT: &str = r#"media-type="application/oebps-package+xml""#;
+
+    fn rootfile_plan(ws: &Workspace) -> Vec<ProposedFix> {
+        plan(&ws.detect().unwrap(), ws, crate::Goal::Valid)
+            .into_iter()
+            .filter(|f| f.fix_id == "fix.rootfile_path_absolute")
+            .collect()
+    }
+
+    #[test]
+    fn a_rootfile_path_loses_its_leading_slash() {
+        let clean = finding_keys(&plain_book());
+        let mut ws = rootfile_book(&format!(r#"<rootfile full-path="/content.opf" {OPF_MT}/>"#));
+        let fixes = rootfile_plan(&ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].tier, Tier::AutoSafe);
+        assert_eq!(
+            fixes[0].preview[0].note,
+            r#"full-path="/content.opf" → full-path="content.opf""#
+        );
+        for f in fixes {
+            f.apply(&mut ws);
+        }
+        assert!(
+            ws.get_text("META-INF/container.xml")
+                .unwrap()
+                .contains(r#"<rootfile full-path="content.opf" "#)
+        );
+        assert_eq!(finding_keys(&ws), clean);
+    }
+
+    /// Declined: no entry without the `/`, two rootfiles with the value, and
+    /// a `/` written as a reference.
+    #[test]
+    fn a_rootfile_path_is_left_unless_one_slash_can_go() {
+        for (rootfiles, left) in [
+            (
+                format!(
+                    r#"<rootfile full-path="/content.opf" {OPF_MT}/><rootfile full-path="/other.opf" {OPF_MT}/>"#
+                ),
+                "/other.opf",
+            ),
+            (
+                format!(
+                    r#"<rootfile full-path="/content.opf" {OPF_MT}/><rootfile full-path="/content.opf" {OPF_MT}/>"#
+                ),
+                "/content.opf",
+            ),
+            (
+                format!(r#"<rootfile full-path="&#47;content.opf" {OPF_MT}/>"#),
+                "/content.opf",
+            ),
+        ] {
+            let ws = rootfile_book(&rootfiles);
+            assert!(
+                ws.detect()
+                    .unwrap()
+                    .messages
+                    .iter()
+                    .any(|m| m.rule == Some(ROOTFILE_PATH_ABSOLUTE)
+                        && m.params.first().map(String::as_str) == Some(left)),
+                "{rootfiles}"
+            );
+            let notes: Vec<String> = rootfile_plan(&ws)
+                .into_iter()
+                .map(|f| f.preview[0].note.clone())
+                .collect();
+            assert!(
+                notes.iter().all(|n| !n.contains(&format!("\"{left}\""))),
+                "{rootfiles}: {notes:?}"
+            );
+        }
+    }
+
+    // ---- fix.css2_font_face_panose (SPEC-012) -------------------------
+
+    #[test]
+    fn panose_1_is_deleted_from_font_face_on_a_yes() {
+        let css = "@font-face {\n    src: url(a.ttf);\n    panose-1: 2 4 6 2 5 3 5 3 3 4;\n    font-family: \"A\"\n    }\n@media print { @font-face { src: url(b.ttf); PANOSE-1: 2 4 5 2 5 3 5 10 3 4; font-family: \"B\" } }\np { margin: 0 }";
+        let ws = css2_book(css.as_bytes());
+        assert!(draws(&ws, FONT_FACE_DESCRIPTOR_RULE));
+        let fixes = css2_font_face_panose(&ws.detect().unwrap(), &ws);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].tier, Tier::ConfirmNeeded);
+        assert_eq!(fixes[0].addresses_id, "SPEC-012");
+        assert_eq!(
+            fixes[0].preview[0].note,
+            "panose-1: 2 4 6 2 5 3 5 3 3 4; → (deleted), and 1 more like it"
+        );
+        css2_applied(
+            ws,
+            fixes,
+            "@font-face {\n    src: url(a.ttf);\n    font-family: \"A\"\n    }\n@media print { @font-face { src: url(b.ttf); font-family: \"B\" } }\np { margin: 0 }",
+        );
+    }
+
+    /// Only `panose-1`, and only in `@font-face`: `unicode-range` and
+    /// `font-stretch` stay reported, and so does a `panose-1` in a style
+    /// rule beside a deleted one.
+    #[test]
+    fn only_panose_1_in_font_face_is_deleted() {
+        for css in [
+            "@font-face { src: url(a.ttf); unicode-range: U+0-7F; font-family: \"A\" }",
+            "@font-face { src: url(a.ttf); font-stretch: normal; font-family: \"A\" }",
+        ] {
+            let ws = css2_book(css.as_bytes());
+            assert!(draws(&ws, FONT_FACE_DESCRIPTOR_RULE), "{css}");
+            assert!(css2_font_face_panose(&ws.detect().unwrap(), &ws).is_empty());
+        }
+        let ws = css2_book(
+            b"p { panose-1: 1 2 3 4 5 6 7 8 9 10 }\n@font-face { src: url(a.ttf); panose-1: 1 2 3 4 5 6 7 8 9 10 }",
+        );
+        let fixes = css2_font_face_panose(&ws.detect().unwrap(), &ws);
+        css2_applied(
+            ws,
+            fixes,
+            "p { panose-1: 1 2 3 4 5 6 7 8 9 10 }\n@font-face { src: url(a.ttf); }",
+        );
+    }
+
+    /// A `@font-face` inside another draws no finding for its `panose-1`
+    /// (epubveri does not read an at-rule nested in `@font-face`), and is not
+    /// taken even where the outer one draws one.
+    #[test]
+    fn panose_1_in_a_nested_font_face_is_left() {
+        let ws = css2_book(
+            b"@font-face { src: url(b.ttf); font-stretch: normal; @font-face { src: url(a.ttf); panose-1: 1 2 3 4 5 6 7 8 9 10 } }",
+        );
+        assert!(draws(&ws, FONT_FACE_DESCRIPTOR_RULE));
+        assert!(css2_font_face_panose(&ws.detect().unwrap(), &ws).is_empty());
+    }
+
+    /// A style sheet that does not decode losslessly is declined.
+    #[test]
+    fn panose_1_is_left_in_a_sheet_that_does_not_round_trip() {
+        let ws = css2_book(
+            b"@font-face { src: url(a.ttf); panose-1: 1 2 3 4 5 6 7 8 9 10 }\np { content: 'caf\xe9' }",
+        );
+        assert!(draws(&ws, FONT_FACE_DESCRIPTOR_RULE));
+        assert!(css2_font_face_panose(&ws.detect().unwrap(), &ws).is_empty());
+    }
+
+    #[test]
+    fn a_declaration_line_is_whole_only_when_nothing_else_is_on_it() {
+        let css = "a {\n  x: 1 ;\n  y: 2; z: 3;\n}";
+        let x = css.find("x: 1").unwrap();
+        assert_eq!(&css[declaration_line(css, x..x + 4)], "  x: 1 ;\n");
+        let y = css.find("y: 2").unwrap();
+        assert_eq!(&css[declaration_line(css, y..y + 4)], "y: 2; ");
+        let z = css.find("z: 3").unwrap();
+        assert_eq!(&css[declaration_line(css, z..z + 4)], "z: 3;\n");
     }
 }

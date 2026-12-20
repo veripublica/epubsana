@@ -101,6 +101,9 @@ grows one carefully-argued entry at a time.
 | `CSS-008` | `css.css2.value` (`grey`, `overflow: unset`) | AutoSafe | An EPUB 2 style sheet writes `grey` or `overflow: unset`, which CSS2 does not have | [Write CSS2's word for the same value: `gray`, `visible`](#css-008--a-keyword-css2-spells-another-way-epub-2) |
 | `CSS-008` | `css.css2.at_rule_prelude` (`charset`) | AutoSafe | An EPUB 2 style sheet starts `@charset utf-8;`, with no quotes | [Quote the label](#css-008--an-unquoted-charset-label-epub-2) |
 | `CSS-008` | `css.css2.namespace` (`unused`) | ConfirmNeeded | An EPUB 2 style sheet declares `@namespace h …` and nothing in it uses `h` (calibre writes this) | [Delete the rule](#css-008--an-unused-namespace-prefix-epub-2) |
+| `SPEC-016` | `ncx.uid.missing` | AutoSafe | An EPUB 2 NCX `<head>` has no `dtb:uid` meta, nor any meta holding the package's unique identifier | [Add `<meta name="dtb:uid">` with the package's unique identifier](#spec-016--an-ncx-with-no-dtbuid-epub-2) |
+| `RSC-026` | `ocf.rootfile.path_absolute` | AutoSafe | A `container.xml` `rootfile` `full-path` starts with `/` | [Drop the leading `/`; the path names the same file](#rsc-026--a-rootfile-full-path-that-starts-with-) |
+| `SPEC-012` | `css.css2.font_face_descriptor` (`panose-1`) | ConfirmNeeded | An EPUB 2 `@font-face` has a `panose-1` descriptor, which OPS 2.0.1 does not allow | [Delete the descriptor](#spec-012--a-panose-1-descriptor-in-font-face-epub-2) |
 
 **A note on files that are not UTF-8.** A fixer reads a markup file as UTF-8
 through `Workspace::get_text`. Each byte that is not UTF-8 is read as one private
@@ -5512,3 +5515,125 @@ files: one book has `overflow: unset` in a `<style>` of each of its 40
 documents), `fix.css2_charset_quotes` 2 / 2 / 0, `fix.css2_pseudo_element`
 2 / 0 / 0. Applied alone, each changed file differs from its original only by
 the edit its fixer names. No reader opened them.
+
+---
+
+## SPEC-016 — an NCX with no `dtb:uid` (EPUB 2)
+
+> **Written spec-first on 2026-12-20**, before the code. Baris, 2026-12-20:
+> approved, with the name `dtb:uid`.
+
+**Finding.** `SPEC-016` / `ncx.uid.missing`, **error**, EPUB 2 only, no
+`params`, located at the NCX `<head>` (epubveri 0.60.0). OPF 2.0.1 § 2.4.2:
+"the only required meta is that which contains a content reference to the OPF
+unique ID". epubveri accepts a meta named `dtb:uid` or `dtb:id`, or any meta
+whose `content` is the identifier. On the shelf (2026-12-20) 12 books: nine
+have only a `<meta name="uid">` holding another GUID, three have no uid meta at
+all. Six of them were valid after repair under epubveri 0.59.0.
+
+**Fix** (`fix.ncx_dtb_uid_missing`, AutoSafe). Insert
+`<meta name="dtb:uid" content="ID"/>` as the first child of `<head>`, where
+`ID` is the package's unique identifier, resolved exactly as for NCX-001
+(`container.xml` → OPF → `unique-identifier` → its `dc:identifier`, trimmed
+of XML whitespace). It takes the prefix the `<head>` is written with, and the
+whitespace that stands before the head's first child is repeated after it, so
+the new line is indented like its siblings. `&`, `<`, `"` and the XML
+whitespace characters other than space are written as references. Every
+existing meta stays, a `name="uid"` meta with another value included.
+
+**Why `dtb:uid`.** OPF 2.0.1 says the meta's name "remains dtb:id", but the NCX
+specification (ANSI/NISO Z39.86-2005), every NCX on the shelf and epubcheck's
+NCX-001 write `dtb:uid`, and epubveri accepts both. With `dtb:uid` the value is
+also checked by NCX-001, so a wrong value cannot pass unseen.
+
+**Why it's safe.** It only adds. The value is the package's own identifier, and
+no reader identifies the book by the NCX meta in place of the package's.
+
+**When it declines.** The package identifier cannot be resolved or is empty
+(one shelf book: `<dc:identifier id="bookid"/>`); the identifier holds a byte
+that is not UTF-8; the NCX does not parse, has no `<head>`, or its `<head>` has
+no child element (an empty or self-closed head). A head with a `dtb:uid` or
+`dtb:id` meta draws no finding, so there is no check for one. At apply, the
+same checks run again on the text as it is then.
+
+---
+
+## RSC-026 — a rootfile `full-path` that starts with `/`
+
+> **Written spec-first on 2026-12-20**, before the code. Baris, 2026-12-20:
+> approved.
+
+**Finding.** `RSC-026` / `ocf.rootfile.path_absolute`, **error**, both
+versions, `params` = `[full-path]` as written (epubveri 0.60.0; before, this was
+FATAL OPF-002 "not found"). EPUB 3.3 § 4.2.6.3.1 requires a
+path-relative-scheme-less-URL string, and OCF 2.0.1 § 3.5.1 an RFC 3986
+path-rootless; neither starts with `/`. No shelf book has it; two
+epub-test-books sets do.
+
+**Fix** (`fix.rootfile_path_absolute`, AutoSafe). Delete the one leading `/`
+of that `full-path` value in `META-INF/container.xml`. Nothing else in the file
+changes.
+
+**Why it's safe.** Parsed against the container root URL (EPUB 3.3
+§ 4.2.6.2), `/OEBPS/package.opf` and `OEBPS/package.opf` are the same URL: the
+same file is the package document before and after, which is how epubveri and
+epubcheck already read it.
+
+**When it declines.** The path without the `/` names no entry in the
+container; not exactly one `rootfile` carries the reported value; its `/` is
+written as a character reference; `container.xml` does not parse. A value
+starting with `//` (a network-path reference, another host) draws no finding.
+
+---
+
+## SPEC-012 — a `panose-1` descriptor in `@font-face` (EPUB 2)
+
+> **Written spec-first on 2026-12-20**, before the code. Baris, 2026-12-20:
+> approved as ConfirmNeeded, `panose-1` only. A CSS deletion, like
+> `fix.css2_unused_namespace`.
+
+**Finding.** `SPEC-012` / `css.css2.font_face_descriptor`, **error**, EPUB 2
+only, `params` = `[name]` lowercased, once per name and file (epubveri 0.60.0;
+before, ADV-002 `css.descriptor.unknown` under `--advisory`). OPS 2.0.1 § 3.4
+allows six descriptors: `font-family`, `font-style`, `font-variant`,
+`font-weight`, `font-size` and `src`. On the shelf (2026-12-20): `panose-1` in
+four `@font-face` rules of one book, which is otherwise valid after repair;
+`font-stretch` in another.
+
+**Fix** (`fix.css2_font_face_panose`, ConfirmNeeded). Where a file's finding
+names `panose-1`, delete every `panose-1` declaration in every `@font-face` of
+that file (style sheet or `<style>`), wherever the rule is nested. A
+declaration on its own line goes with that whole line; otherwise with its `;`
+and the spaces after it. One proposal per file.
+
+**Why it's safe.** `panose-1` is a CSS2 font-matching hint: it describes the
+font, it does not draw anything. CSS 2.1 dropped `@font-face`, and CSS Fonts 3
+and 4 have no `panose-1`, so a reader built on them ignores it today. The
+font's family, style, weight and source are untouched.
+
+**Why it needs a yes.** It deletes CSS (the hold on CSS deletions, lifted per
+fixer by Baris).
+
+**Not taken.** Any other descriptor. `unicode-range` restricts the characters
+a font is used for, so deleting it changes what is drawn; `font-stretch` takes
+part in font matching. Each stays reported.
+
+**When it declines.** The file does not decode losslessly. A `@font-face`
+nested in another `@font-face` or in a style rule draws no finding and is not
+read. At apply, the `panose-1` declarations are found again in the text as it
+is then.
+
+**Tests and measurement (all three fixers of 2026-12-20).** Each guard is
+mutated, and every mutation fails a test. Three guards no test could reach were
+deleted: a `dtb:uid`/`dtb:id` check (such a head draws no finding), a `//`
+check (no finding, and no entry either), and a reparse comparing the
+declarations before and after a `panose-1` deletion (15 odd inputs probed, it
+never fired). Measured on 1,513 books (452 shelf books and epub-test-books
+v0.16.0), every fix approved, with epubveri 0.61.0, against the same code
+without them. 15 books change, each by one fix, all applied, none reverted:
+`fix.ncx_dtb_uid_missing` 11 shelf books and 1 set, `fix.css2_font_face_panose`
+1 shelf book, `fix.rootfile_path_absolute` 2 sets. Each fix takes away exactly
+its finding, and no other count, plan or outcome moves. 7 shelf books and the
+3 sets end valid: the 7 books that 0.59.0's repair had left valid. Declined:
+one book with an empty package identifier, and `font-stretch` in another. No
+reader opened them.
