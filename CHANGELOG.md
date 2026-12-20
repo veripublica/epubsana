@@ -8,7 +8,7 @@ epubsana is pre-1.0, so breaking changes land as minor-version bumps (`0.x.0`),
 per [Cargo's SemVer compatibility
 rules](https://doc.rust-lang.org/cargo/reference/semver.html).
 
-## [Unreleased]
+## [0.54.0] - 2026-12-20
 
 ### Changed
 
@@ -41,7 +41,7 @@ rules](https://doc.rust-lang.org/cargo/reference/semver.html).
   its NCX `dtb:uid` holds, under the id the package names.
 
 On the shelf and epub-test-books v0.16.0 (2026-12-20), the six new fixes
-change 78 books, none reverted, and no other finding rises. The 7 shelf books
+change 76 books, none reverted, and no other finding rises. The 7 shelf books
 that 0.53.0 made valid but epubveri 0.61.0 no longer passes end valid again,
 and 27 more end valid.
 
